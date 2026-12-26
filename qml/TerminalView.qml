@@ -23,7 +23,7 @@ Item {
     readonly property bool selectionActive: selectionStartRow >= 0 && selectionStartCol >= 0 && selectionEndRow >= 0 && selectionEndCol >= 0
     readonly property int columnCount: terminalBackend ? terminalBackend.columns : 0
     readonly property int computedColumns: Math.max(20, Math.floor((lineList.width - leftPadding - 4) / charWidth))
-    readonly property int computedRows: Math.max(8, Math.floor(lineList.height / lineHeight))
+    readonly property int computedRows: Math.max(3, Math.floor(lineList.height / lineHeight))
 
     FontMetrics {
         id: terminalMetrics
@@ -32,9 +32,14 @@ Item {
     }
 
     readonly property real charWidth: Math.max(7, terminalMetrics.averageCharacterWidth)
-    readonly property real lineHeight: Math.max(terminalMetrics.height + 4, 20)
+    readonly property real lineHeight: Math.max(Math.ceil(terminalMetrics.height) + 4, 20)
+
+    onTerminalBackendChanged: clearSelection()
 
     function clearSelection() {
+        if (selectionMode && lineList.atYEnd)
+            followOutput = true
+        dragging = 0
         selectionStartRow = -1
         selectionStartCol = -1
         selectionEndRow = -1
@@ -43,103 +48,111 @@ Item {
     }
 
     function scrollToBottom() {
-        Qt.callLater(function() {
-            if (lineList.count > 0)
-                lineList.positionViewAtEnd()
-        })
+        Qt.callLater(positionAtEnd)
     }
 
-    function normalizedRange() {
-        if (!selectionActive)
-            return null
-
-        var startRow = selectionStartRow
-        var startCol = selectionStartCol
-        var endRow = selectionEndRow
-        var endCol = selectionEndCol
-
-        if (startRow > endRow || (startRow === endRow && startCol > endCol)) {
-            var rowSwap = startRow
-            startRow = endRow
-            endRow = rowSwap
-
-            var colSwap = startCol
-            startCol = endCol
-            endCol = colSwap
-        }
-
-        return {
-            startRow: startRow,
-            startCol: startCol,
-            endRow: endRow,
-            endCol: endCol
-        }
+    function positionAtEnd() {
+        if (followOutput && !lineList.moving && lineList.count > 0)
+            lineList.positionViewAtEnd()
     }
 
     function selectionStartForRow(row) {
-        var range = normalizedRange()
-        if (!range || row < range.startRow || row > range.endRow)
-            return 0
-        return row === range.startRow ? range.startCol : 0
+        return selectionActive && row === selectionStartRow ? selectionStartCol : 0
     }
 
     function selectionWidthForRow(row) {
-        var range = normalizedRange()
-        if (!range || row < range.startRow || row > range.endRow)
+        if (!selectionActive || row < selectionStartRow || row > selectionEndRow)
             return 0
-
-        var startCol = row === range.startRow ? range.startCol : 0
-        var endCol = row === range.endRow ? range.endCol : columnCount
-        return Math.max(0, endCol - startCol)
+        const end = row === selectionEndRow ? selectionEndCol : columnCount
+        return Math.max(0, end - selectionStartForRow(row))
     }
 
-    function beginSelection(x, y) {
-        if (lineList.count === 0)
-            return
+    readonly property real scrollOffset: lineList.contentY - lineList.originY
+    readonly property real startY: lineList.y + selectionStartRow * lineHeight - scrollOffset
+    readonly property real endY: lineList.y + (selectionEndRow + 1) * lineHeight - scrollOffset
+    property int dragging: 0 // -1 start handle, 1 end handle, 0 idle
+    property point dragPoint
 
+    function rowFromPoint(y) {
+        return Math.max(0, Math.min(lineList.count - 1, Math.floor((y + scrollOffset) / lineHeight)))
+    }
+
+    function colFromPoint(x) {
+        return Math.max(0, Math.min(columnCount - 1, Math.floor((x - leftPadding) / charWidth)))
+    }
+
+    function choose(row1, col1, row2, col2) {
         followOutput = false
         selectionMode = true
-        selectionStartRow = rowFromPoint(x, y)
-        selectionStartCol = colFromPoint(x, y)
-        selectionEndRow = selectionStartRow
-        selectionEndCol = selectionStartCol + 1
+        selectionStartRow = row1
+        selectionStartCol = col1
+        selectionEndRow = row2
+        selectionEndCol = col2
     }
 
-    function updateSelection(x, y) {
-        if (!selectionMode || lineList.count === 0)
+    function selectWord(x, y) {
+        if (!terminalBackend || !lineList.count || !columnCount)
             return
-
-        selectionEndRow = rowFromPoint(x, y)
-        selectionEndCol = colFromPoint(x, y) + 1
+        lineList.cancelFlick()
+        const row = rowFromPoint(y)
+        const col = colFromPoint(x)
+        const chars = Array.from(terminalBackend.selectionText(row, 0, row, columnCount))
+        let start = col
+        let end = col + 1
+        // Keep paths, options and host names intact. Empty cells stay individually selectable.
+        const word = /[^\s"'(){}\[\],;|<>`]+/
+        if (col < chars.length && word.test(chars[col])) {
+            while (start > 0 && word.test(chars[start - 1]))
+                --start
+            while (end < chars.length && word.test(chars[end]))
+                ++end
+        }
+        choose(row, start, row, Math.min(columnCount, end))
     }
 
-    function contentPoint(x, y) {
-        if (!lineList.contentItem)
-            return Qt.point(x, y + lineList.contentY)
-        return lineList.contentItem.mapFromItem(selectionArea, x, y)
+    function selectAll() {
+        if (terminalBackend && lineList.count && columnCount)
+            choose(0, 0, lineList.count - 1, columnCount)
     }
 
-    function rowFromPoint(x, y) {
-        if (lineList.count === 0)
-            return 0
-        var point = contentPoint(x, y)
-        var row = Math.floor(point.y / lineHeight)
-        return Math.max(0, Math.min(lineList.count - 1, row))
+    // Both handles refer to cell boundaries. Keep at least one cell selected.
+    function extend() {
+        if (!selectionActive || !dragging || !columnCount || !lineList.count)
+            return
+        const row = rowFromPoint(dragPoint.y)
+        const col = Math.max(0, Math.min(columnCount, Math.round((dragPoint.x - leftPadding) / charWidth)))
+        const offset = row * columnCount + col
+        if (dragging < 0) {
+            const from = Math.min(offset, selectionEndRow * columnCount + selectionEndCol - 1)
+            selectionStartRow = Math.floor(from / columnCount)
+            selectionStartCol = from % columnCount
+        } else {
+            const to = Math.max(offset, selectionStartRow * columnCount + selectionStartCol + 1)
+            selectionEndRow = Math.floor((to - 1) / columnCount)
+            selectionEndCol = (to - 1) % columnCount + 1
+        }
     }
 
-    function colFromPoint(x, y) {
-        var point = contentPoint(x, y)
-        var available = Math.max(0, point.x - leftPadding)
-        var col = Math.floor(available / charWidth)
-        return Math.max(0, Math.min(columnCount, col))
+    Timer {
+        interval: 48
+        repeat: true
+        running: root.dragging !== 0 && root.selectionActive && root.visible
+        onTriggered: {
+            const edge = Math.min(root.lineHeight, lineList.height / 4)
+            const direction = root.dragPoint.y < edge ? -1 : root.dragPoint.y > lineList.height - edge ? 1 : 0
+            if (!direction)
+                return
+            const limit = Math.max(0, lineList.contentHeight - lineList.height)
+            lineList.contentY = lineList.originY + Math.max(0, Math.min(limit, root.scrollOffset + direction * root.lineHeight))
+            root.extend()
+        }
     }
 
     function copySelection() {
-        var range = normalizedRange()
-        if (!range)
+        if (!selectionActive || !terminalBackend)
             return
 
-        terminalBackend.copySelection(range.startRow, range.startCol, range.endRow, range.endCol)
+        terminalBackend.copySelection(selectionStartRow, selectionStartCol, selectionEndRow, selectionEndCol)
     }
 
     function syncTerminalSize() {
@@ -176,7 +189,7 @@ Item {
         clip: true
         model: terminalBackend ? terminalBackend.lineModel : null
         spacing: 0
-        interactive: !root.selectionMode
+        interactive: !root.dragging && (!root.selectionMode || root.selectionActive)
         boundsBehavior: Flickable.StopAtBounds
         reuseItems: true
 
@@ -215,8 +228,8 @@ Item {
             }
         }
 
-        onMovementEnded: root.followOutput = lineList.atYEnd
-        onFlickStarted: root.followOutput = lineList.atYEnd
+        onMovementEnded: root.followOutput = !root.selectionMode && lineList.atYEnd
+        onMovementStarted: root.followOutput = false
 
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
@@ -228,24 +241,188 @@ Item {
         }
     }
 
-    MouseArea {
-        id: selectionArea
+    Item {
         anchors.fill: lineList
-        enabled: root.selectionMode
-        acceptedButtons: Qt.LeftButton
-        onPressed: root.beginSelection(mouse.x, mouse.y)
-        onPositionChanged: root.updateSelection(mouse.x, mouse.y)
+        TapHandler {
+            gesturePolicy: TapHandler.DragThreshold
+            longPressThreshold: .42
+            property bool held: false
+            onPressedChanged: if (pressed) held = false
+            onLongPressed: {
+                held = true
+                root.selectWord(point.position.x, point.position.y)
+            }
+            onTapped: if (!held && root.selectionActive) root.clearSelection()
+        }
+    }
+
+    // Preserve the toolbar's explicit drag-to-select mode. Once selected, ordinary flicks
+    // scroll the terminal and only the two handles edit the endpoints.
+    MouseArea {
+        anchors.fill: lineList
+        enabled: root.selectionMode && (!root.selectionActive || selecting)
+        preventStealing: true
+        property bool selecting: false
+        property int firstRow
+        property int firstCol
+        onPressed: mouse => {
+            if (!lineList.count || !root.columnCount)
+                return
+            selecting = true
+            firstRow = root.rowFromPoint(mouse.y)
+            firstCol = root.colFromPoint(mouse.x)
+            root.choose(firstRow, firstCol, firstRow, firstCol + 1)
+        }
+        onPositionChanged: mouse => {
+            if (!selecting)
+                return
+            const row = root.rowFromPoint(mouse.y)
+            const col = root.colFromPoint(mouse.x)
+            if (row < firstRow || (row === firstRow && col < firstCol))
+                root.choose(row, col, firstRow, firstCol + 1)
+            else
+                root.choose(firstRow, firstCol, row, col + 1)
+        }
+        onReleased: selecting = false
+        onCanceled: selecting = false
+    }
+
+    component Handle: Item {
+        id: grip
+        required property bool first
+        readonly property real anchorX: lineList.x + root.leftPadding + (first ? root.selectionStartCol : root.selectionEndCol) * root.charWidth
+        readonly property real anchorY: first ? root.startY : root.endY
+        readonly property int side: first ? -1 : 1
+        readonly property real dotX: Math.max(9, Math.min(root.width - 9, anchorX + side * 6))
+        readonly property real dotY: Math.max(9, Math.min(root.height - 9, anchorY + side * 8))
+        width: 38
+        height: 38
+        x: Math.max(0, Math.min(root.width - width, dotX - width / 2))
+        y: Math.max(0, Math.min(root.height - height, dotY - height / 2))
+        visible: root.selectionActive && (touch.pressed || (anchorY >= -1 && anchorY <= root.height + 1))
+
+        Rectangle {
+            x: grip.anchorX - grip.x - 1
+            y: (grip.first ? root.startY : root.endY - root.lineHeight) - grip.y
+            width: 2
+            height: root.lineHeight
+            color: "#80b6ff"
+        }
+        Rectangle {
+            x: grip.dotX - grip.x - width / 2
+            y: grip.dotY - grip.y - height / 2
+            width: 17
+            height: width
+            radius: width / 2
+            color: "#80b6ff"
+            scale: touch.pressed ? 1.12 : 1
+        }
+        MouseArea {
+            id: touch
+            anchors.fill: parent
+            preventStealing: true
+            property point delta
+            onPressed: mouse => {
+                lineList.cancelFlick()
+                const pos = mapToItem(root, mouse.x, mouse.y)
+                delta = Qt.point(grip.anchorX - pos.x, grip.anchorY - grip.side * root.lineHeight / 2 - pos.y)
+                root.dragPoint = Qt.point(grip.anchorX - lineList.x, grip.anchorY - grip.side * root.lineHeight / 2 - lineList.y)
+                root.dragging = grip.side
+            }
+            onPositionChanged: mouse => {
+                if (!pressed || root.dragging !== grip.side)
+                    return
+                const pos = mapToItem(lineList, mouse.x, mouse.y)
+                root.dragPoint = Qt.point(pos.x + delta.x, pos.y + delta.y)
+                root.extend()
+            }
+            onReleased: root.dragging = 0
+            onCanceled: root.dragging = 0
+        }
+    }
+    Handle { first: true; objectName: "selectionStart" }
+    Handle { first: false; objectName: "selectionEnd" }
+
+    Rectangle {
+        id: actions
+        objectName: "selectionActions"
+        visible: root.selectionActive && !root.dragging && !lineList.moving
+                 && root.endY > 0 && root.startY < root.height
+        width: Math.max(0, Math.min(218, root.width - 6))
+        height: Math.min(42, Math.max(30, root.height * .25))
+        anchors.horizontalCenter: parent.horizontalCenter
+        readonly property real above: root.startY - height - 22
+        readonly property real below: root.endY + 22
+        y: {
+            if (above >= 2)
+                return above
+            if (below + height <= root.height - 2)
+                return below
+            // A selection covering the viewport should leave both handles exposed.
+            if (root.endY - root.startY >= height + 2 * root.lineHeight)
+                return Math.max(2, Math.min(root.height - height - 2,
+                    (root.startY + root.endY - height) / 2))
+            return root.startY > root.height - root.endY ? 2 : root.height - height - 2
+        }
+        radius: 12
+        color: "#e4ecf6"
+        Row {
+            anchors.fill: parent
+            Repeater {
+                model: [qsTr("Copy"), qsTr("Paste"), qsTr("Select all")]
+                delegate: Rectangle {
+                    required property int index
+                    required property string modelData
+                    width: actions.width / 3
+                    height: actions.height
+                    radius: 12
+                    color: press.pressed ? "#bdd3ee" : "transparent"
+                    Text {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                        text: parent.modelData
+                        font.pixelSize: 13
+                        font.weight: Font.DemiBold
+                        fontSizeMode: Text.Fit
+                        minimumPixelSize: 8
+                        color: "#172131"
+                    }
+                    TapHandler {
+                        id: press
+                        gesturePolicy: TapHandler.WithinBounds
+                        onTapped: {
+                            if (!root.terminalBackend)
+                                return
+                            if (index === 2) {
+                                root.selectAll()
+                                return
+                            }
+                            if (index === 0)
+                                root.copySelection()
+                            else
+                                root.terminalBackend.pasteFromClipboard()
+                            root.clearSelection()
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Connections {
         target: terminalBackend
         function onScreenChanged() {
+            if (root.selectionActive && root.selectionEndRow >= lineList.count)
+                root.clearSelection()
             if (root.selectionMode)
                 return
-            if (root.followOutput || lineList.atYEnd)
+            if (root.followOutput)
                 root.scrollToBottom()
         }
         function onUserInputSent() {
+            root.clearSelection()
             root.followOutput = true
         }
     }
@@ -277,13 +454,11 @@ Item {
         event.accepted = true
     }
 
-    onWidthChanged: syncTerminalSize()
-    onHeightChanged: syncTerminalSize()
-    onCharWidthChanged: syncTerminalSize()
-    onLineHeightChanged: syncTerminalSize()
+    onComputedColumnsChanged: Qt.callLater(syncTerminalSize)
+    onComputedRowsChanged: Qt.callLater(syncTerminalSize)
 
     Component.onCompleted: {
-        syncTerminalSize()
+        Qt.callLater(syncTerminalSize)
         scrollToBottom()
         forceActiveFocus()
     }

@@ -1,0 +1,15 @@
+[Unit]
+Description=Pulsar load sampler
+
+[Service]
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+Nice=15
+ExecStart=/bin/sh -c 'while read one five fifteen tasks rest < /proc/loadavg; do echo "系统负载   $$one   /   $$five   /   $$fifteen     ·     活跃任务   $$tasks"; sleep 30; done'
+
+[Install]
+WantedBy=multi-user.target

@@ -5,13 +5,14 @@ import QtQuick.Layouts
 
 Rectangle {
     id: root
-    color: "#121212"
+    color: board.display.background
 
     // --- 外部接口 ---
     // 1. 接收后端数据对象
     required property var sysMon
     // 2. 发出返回信号，由 Main.qml 处理导航
     signal requestBack()
+    signal boardsRequested()
     property var ledCtrl: root.sysMon ? root.sysMon.ledBackend : null
 
     function ledModeLabel(modeId) {
@@ -62,7 +63,7 @@ Rectangle {
         // Pending values, applied to sysMon only on OK; Cancel discards.
         // pendingSteps: 0 = never (power key only), 1..60 = 0.5..30 min.
         property int pendingSteps: 0
-        property string pendingMethod: "dpms"
+        property string pendingMethod: "backlight"
 
         onOpened: {
             pendingMethod = root.sysMon ? root.sysMon.screenOffMethod : "dpms"
@@ -79,7 +80,7 @@ Rectangle {
         }
 
         background: Rectangle {
-            color: "#1e1e1e"
+            color: board.display.surface
             radius: 15
             border.color: "#333333"
             border.width: 1
@@ -90,7 +91,7 @@ Rectangle {
 
             Text {
                 text: "Screen Off"
-                color: "white"
+                color: board.display.foreground
                 font.pixelSize: 18
                 font.bold: true
                 Layout.alignment: Qt.AlignHCenter
@@ -99,7 +100,7 @@ Rectangle {
 
             Text {
                 text: "Screen Off Method"
-                color: "#888"
+                color: board.display.muted
                 font.pixelSize: 12
                 Layout.fillWidth: true
                 Layout.leftMargin: 16
@@ -107,10 +108,9 @@ Rectangle {
             }
 
             Repeater {
-                model: [
-                    { id: "dpms",      label: "DRM DPMS",      detail: "Recommended. Uses kernel DPMS via DRM connector plus backlight off." },
-                    { id: "backlight", label: "Backlight only", detail: "Compatibility mode. Skips DRM DPMS; only turns the backlight off." }
-                ]
+                model: (allowDpms ? [{ id: "dpms", label:"DRM DPMS", detail:"Use the DRM connector and backlight." }] : []).concat([
+                    { id: "backlight", label: "Backlight only", detail: "Touch the screen to wake." }
+                ])
 
                 delegate: Rectangle {
                     Layout.fillWidth: true
@@ -132,7 +132,7 @@ Rectangle {
                             Layout.fillWidth: true
                             Text {
                                 text: modelData.label
-                                color: "white"
+                                color: board.display.foreground
                                 font.pixelSize: 15
                                 font.bold: true
                                 Layout.fillWidth: true
@@ -148,7 +148,7 @@ Rectangle {
 
                         Text {
                             text: modelData.detail
-                            color: "#888"
+                            color: board.display.muted
                             font.pixelSize: 11
                             wrapMode: Text.WordWrap
                             Layout.fillWidth: true
@@ -164,7 +164,7 @@ Rectangle {
 
             Text {
                 text: "Auto Screen Off"
-                color: "#888"
+                color: board.display.muted
                 font.pixelSize: 12
                 Layout.fillWidth: true
                 Layout.leftMargin: 16
@@ -219,9 +219,9 @@ Rectangle {
                 Layout.fillWidth: true
                 Layout.leftMargin: 16
                 Layout.rightMargin: 16
-                Text { text: "30s"; color: "#888"; font.pixelSize: 11 }
+                Text { text: "30s"; color: board.display.muted; font.pixelSize: 11 }
                 Item { Layout.fillWidth: true }
-                Text { text: "30 min"; color: "#888"; font.pixelSize: 11 }
+                Text { text: "30 min"; color: board.display.muted; font.pixelSize: 11 }
             }
 
             Rectangle {
@@ -236,7 +236,7 @@ Rectangle {
                 Text {
                     anchors.centerIn: parent
                     text: screenOffPopup.pendingSteps > 0 ? "Disable auto screen-off" : "Enable auto screen-off"
-                    color: "white"
+                    color: board.display.foreground
                     font.pixelSize: 15
                 }
                 TapHandler {
@@ -283,7 +283,7 @@ Rectangle {
                     Text {
                         anchors.centerIn: parent
                         text: "OK"
-                        color: "white"
+                        color: board.display.foreground
                         font.bold: true
                         font.pixelSize: 15
                     }
@@ -314,7 +314,7 @@ Rectangle {
         Rectangle {
             Layout.fillWidth: true
             height: 52 // 稍微增高一点
-            color: "#1e1e1e"
+            color: board.display.surface
             
             RowLayout {
                 anchors.fill: parent
@@ -330,7 +330,7 @@ Rectangle {
                         anchors.centerIn: parent
                         source: "qrc:/MyDesktop/Backend/assets/back.svg"
                         sourceSize: Qt.size(48, 48)
-                        color: "white"
+                        color: board.display.foreground
                     }
                     TapHandler {
                         id: backTap
@@ -341,7 +341,7 @@ Rectangle {
 
                 Text {
                     text: "Settings"
-                    color: "white"
+                    color: board.display.foreground
                     font.bold: true
                     font.pixelSize: 25
                     Layout.leftMargin: 5 // 文字左边距
@@ -366,10 +366,55 @@ Rectangle {
                 
                 Item { height: 10 } 
 
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 20
+                    Layout.rightMargin: 20
+                    height: 60
+                    radius: 12
+                    color: boardsTap.pressed ? "#2a2a2a" : board.display.surface
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 15
+                        spacing: 12
+                        IconImage {
+                            source: "../assets/settings.svg"
+                            sourceSize: Qt.size(24,24)
+                            color: board.display.foreground
+                        }
+                        Text { text: "Boards & Display"; font.pixelSize: 16; color:"white"; Layout.fillWidth:true }
+                        Text { text:"›"; font.pixelSize:22; color:"#aaa" }
+                    }
+                    TapHandler { id: boardsTap; onTapped: root.boardsRequested() }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 20
+                    Layout.rightMargin: 20
+                    implicitHeight: 60
+                    radius: 12
+                    color: preferencesTap.pressed ? "#2a2a2a" : board.display.surface
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.margins: 15
+                        spacing: 12
+                        IconImage {
+                            source: "../assets/terminal.svg"
+                            sourceSize: Qt.size(24,24)
+                            color: board.display.foreground
+                        }
+                        Text { text: "终端、软键盘、顶栏与 OLED"; font.pixelSize: 16; color: board.display.foreground; Layout.fillWidth: true }
+                        Text { text: "›"; font.pixelSize: 22; color: board.display.muted }
+                    }
+                    TapHandler { id: preferencesTap; onTapped: stackView.push("qrc:/MyDesktop/Backend/qml/InputSettings.qml") }
+                }
+
                 // 1. 亮度控制
                 Rectangle {
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
-                    height: 100; color: "#1e1e1e"; radius: 12
+                    visible: standaloneDevice && !!linuxMonitor
+                    height: 100; color: board.display.surface; radius: 12
                     
                     ColumnLayout {
                         anchors.fill: parent; anchors.margins: 15; spacing: 10
@@ -383,13 +428,13 @@ Rectangle {
                             IconImage {
                                 source: "qrc:/MyDesktop/Backend/assets/brightness.svg"
                                 sourceSize: Qt.size(24, 24)
-                                color: "white"
+                                color: board.display.foreground
                             }
 
                             // 2. 标题文字
                             Text { 
                                 text: "Brightness"; 
-                                color: "white"; 
+                                color: board.display.foreground;
                                 font.bold: true; 
                                 font.pixelSize: 16 
                             }
@@ -440,7 +485,8 @@ Rectangle {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 20
                     height: 60
-                    color: tapScreenOff.pressed ? "#2a2a2a" : "#1e1e1e"
+                    visible: standaloneDevice && !!linuxMonitor
+                    color: tapScreenOff.pressed ? "#2a2a2a" : board.display.surface
                     radius: 12
 
                     RowLayout {
@@ -450,12 +496,12 @@ Rectangle {
                         IconImage {
                             source: "qrc:/MyDesktop/Backend/assets/screen-off.svg"
                             sourceSize: Qt.size(24, 24)
-                            color: "white"
+                            color: board.display.foreground
                         }
 
                         Text {
                             text: "Screen Off"
-                            color: "white"
+                            color: board.display.foreground
                             font.pixelSize: 16
                             font.bold: true
                             Layout.fillWidth: true
@@ -464,7 +510,7 @@ Rectangle {
 
                         Text {
                             text: root.sysMon ? (root.screenOffMethodLabel(root.sysMon.screenOffMethod) + " · " + root.screenOffTimeoutLabel(root.sysMon.screenOffTimeoutSec)) : ""
-                            color: "#888"
+                            color: board.display.muted
                             font.pixelSize: 12
                         }
                     }
@@ -480,8 +526,8 @@ Rectangle {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 20
                     height: 60
-                    visible: root.ledCtrl && root.ledCtrl.hasLeds
-                    color: tapLed.pressed ? "#2a2a2a" : "#1e1e1e"
+                    visible: !!root.ledCtrl && root.ledCtrl.hasLeds
+                    color: tapLed.pressed ? "#2a2a2a" : board.display.surface
                     radius: 12
 
                     RowLayout {
@@ -491,12 +537,12 @@ Rectangle {
                         IconImage {
                             source: "qrc:/MyDesktop/Backend/assets/light.svg"
                             sourceSize: Qt.size(24, 24)
-                            color: "white"
+                            color: board.display.foreground
                         }
 
                         Text {
                             text: "LEDs"
-                            color: "white"
+                            color: board.display.foreground
                             font.pixelSize: 16
                             font.bold: true
                             Layout.fillWidth: true
@@ -504,8 +550,8 @@ Rectangle {
                         }
 
                         Text {
-                            text: root.ledModeLabel(root.ledCtrl.currentMode)
-                            color: "#888"
+                            text: root.ledCtrl ? root.ledModeLabel(root.ledCtrl.currentMode) : ""
+                            color: board.display.muted
                             font.pixelSize: 12
                         }
                     }
@@ -523,24 +569,25 @@ Rectangle {
                 Rectangle {
                     Layout.fillWidth: true; Layout.leftMargin: 20; Layout.rightMargin: 20
                     height: 60
-                    color: tapWifi.pressed ? "#2a2a2a" : "#1e1e1e"
+                    visible: !!linuxMonitor
+                    color: tapWifi.pressed ? "#2a2a2a" : board.display.surface
                     radius: 12
                     
                     RowLayout {
                         anchors.fill: parent; anchors.margins: 15
                         IconImage { 
                             source: "qrc:/MyDesktop/Backend/assets/wifi.svg"
-                            sourceSize: Qt.size(24, 24); color: "white" 
+                            sourceSize: Qt.size(24, 24); color: board.display.foreground
                         }
                         Text { 
                             text: "WLAN"
-                            color: "white"; font.pixelSize: 16; font.bold: true
+                            color: board.display.foreground; font.pixelSize: 16; font.bold: true
                             Layout.fillWidth: true; Layout.leftMargin: 10
                         }
                         Text { 
                             // 显示当前连接的 SSID
                             text: sysMon.wifiEnabled ? (sysMon.wifiList.length > 0 && sysMon.wifiList[0].connected ? sysMon.wifiList[0].ssid : "Not Connected") : "Off"
-                            color: "#888"; font.pixelSize: 12
+                            color: board.display.muted; font.pixelSize: 12
                         }
                     }
                     
@@ -558,7 +605,7 @@ Rectangle {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 20
                     height: 60
-                    color: tapDetails.pressed ? "#2a2a2a" : "#1e1e1e"
+                    color: tapDetails.pressed ? "#2a2a2a" : board.display.surface
                     radius: 12
 
                     RowLayout {
@@ -568,12 +615,12 @@ Rectangle {
                         IconImage {
                             source: "qrc:/MyDesktop/Backend/assets/list.svg"
                             sourceSize: Qt.size(24, 24)
-                            color: "white"
+                            color: board.display.foreground
                         }
 
                         Text {
                             text: "System Details"
-                            color: "white"
+                            color: board.display.foreground
                             font.pixelSize: 16
                             font.bold: true
                             Layout.fillWidth: true
@@ -596,7 +643,8 @@ Rectangle {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 20
                     height: 60
-                    color: tapPlugins.pressed ? "#2a2a2a" : "#1e1e1e"
+                    visible: !!linuxMonitor
+                    color: tapPlugins.pressed ? "#2a2a2a" : board.display.surface
                     radius: 12
 
                     RowLayout {
@@ -606,12 +654,12 @@ Rectangle {
                         IconImage {
                             source: "qrc:/MyDesktop/Backend/assets/plug.svg"
                             sourceSize: Qt.size(24, 24)
-                            color: "white"
+                            color: board.display.foreground
                         }
 
                         Text {
                             text: "Plugins"
-                            color: "white"
+                            color: board.display.foreground
                             font.pixelSize: 16
                             font.bold: true
                             Layout.fillWidth: true
@@ -625,7 +673,7 @@ Rectangle {
                                 var n = root.sysMon.pluginManager.plugins.length
                                 return n + (n === 1 ? " plugin" : " plugins")
                             }
-                            color: "#888"
+                            color: board.display.muted
                             font.pixelSize: 12
                         }
                     }
@@ -645,17 +693,17 @@ Rectangle {
                     Layout.leftMargin: 20
                     Layout.rightMargin: 20
                     height: 60
-                    color: tapAbout.pressed ? "#2a2a2a" : "#1e1e1e"
+                    color: tapAbout.pressed ? "#2a2a2a" : board.display.surface
                     radius: 12
                     RowLayout {
                         anchors.fill: parent; anchors.margins: 15
                         IconImage {
                             source: "qrc:/MyDesktop/Backend/assets/info.svg"
-                            sourceSize: Qt.size(24, 24); color: "white"
+                            sourceSize: Qt.size(24, 24); color: board.display.foreground
                         }
                         Text {
                             text: "About"
-                            color: "white"; font.pixelSize: 16; font.bold: true
+                            color: board.display.foreground; font.pixelSize: 16; font.bold: true
                             Layout.fillWidth: true; Layout.leftMargin: 10
                         }
                     }

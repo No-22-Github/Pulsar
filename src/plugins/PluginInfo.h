@@ -11,6 +11,8 @@ struct PluginInfo
     QString name;
     QString version;
     QString description;
+    QUrl cardUrl, detailUrl;
+    QString defaultPath, defaultUnit;
     QUrl iconUrl;
     QUrl pageUrl;
     QUrl rowUrl;

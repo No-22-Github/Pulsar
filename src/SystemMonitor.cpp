@@ -21,16 +21,9 @@ SystemMonitor::SystemMonitor(QObject *parent)
     , m_ledBackend(new LedBackend(this))
     , m_systemDetailsBackend(new SystemDetailsBackend(this))
     , m_wifiBackend(new WifiBackend(this))
-    , m_pluginManager(new PluginManager(this))
+    , m_pluginManager(PluginManager::shared())
     , m_timer(new QTimer(this))
 {
-    m_pluginManager->addRoot(QUrl(QStringLiteral("qrc:/MyDesktop/Backend/plugins/")));
-    const QByteArray devRoot = qgetenv("ORBITAL_PLUGIN_DIR");
-    if (!devRoot.isEmpty()) {
-        m_pluginManager->addRoot(QUrl::fromLocalFile(QString::fromLocal8Bit(devRoot)));
-    }
-    m_pluginManager->scan();
-
     connect(m_statsBackend, &SystemStatsBackend::statsUpdated, this, [this]() {
         m_wifiBackend->setNetworkInterfaces(m_statsBackend->netInterfaces());
         emit statsChanged();
@@ -75,6 +68,16 @@ SystemMonitor::SystemMonitor(QObject *parent)
     });
     m_timer->start(1000);
     QTimer::singleShot(0, this, &SystemMonitor::refreshStats);
+}
+
+QVariantMap SystemMonitor::health() const
+{
+    return DeviceHealth::sample();
+}
+
+void SystemMonitor::configureDisplay(const QVariantMap &settings)
+{
+    m_displayBackend->configureDisplay(settings);
 }
 
 double SystemMonitor::cpuTotal() const
@@ -316,11 +319,11 @@ QString SystemMonitor::nextScreenshotPath() const
 void SystemMonitor::systemCmd(const QString &cmd)
 {
     if (cmd == "reboot") {
-        QProcess::execute("reboot");
+        if (QProcess::execute("systemctl", {"--no-ask-password","reboot"}) != 0) emit pluginToastRequested("Reboot denied by system policy");
     }
 
     if (cmd == "poweroff") {
-        QProcess::execute("poweroff");
+        if (QProcess::execute("systemctl", {"--no-ask-password","poweroff"}) != 0) emit pluginToastRequested("Shutdown denied by system policy");
     }
 }
 
@@ -330,5 +333,6 @@ void SystemMonitor::refreshStats()
     // against stray triggers (e.g. the startup singleShot racing a toggle).
     if (m_displayBackend && !m_displayBackend->isScreenOn())
         return;
+    m_displayBackend->updateAmbientLight(health().value("ambientLux", -1).toDouble());
     m_statsBackend->update();
 }

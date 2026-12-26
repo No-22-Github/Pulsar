@@ -10,7 +10,9 @@ struct Config {
     double scale = 1;
     bool fullscreen = false;
     QString theme, wallpaper;
-    int pages = 1;
+    QVariantMap appearance;
+    int pages = 1, columns = 8;
+    bool legacy = false;
     QString backend, framebuffer, touch;
     QMap<QString, Source> sources;
     QList<QVariantMap> blocks;

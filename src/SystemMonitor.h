@@ -19,6 +19,7 @@ class WifiBackend;
 class SystemMonitor : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(QVariantMap health READ health NOTIFY statsChanged)
     Q_PROPERTY(double cpuTotal READ cpuTotal NOTIFY statsChanged)
     Q_PROPERTY(QVariantList cpuCores READ cpuCores NOTIFY statsChanged)
     Q_PROPERTY(double memPercent READ memPercent NOTIFY statsChanged)
@@ -54,6 +55,8 @@ class SystemMonitor : public QObject
 public:
     explicit SystemMonitor(QObject *parent = nullptr);
 
+    QVariantMap health() const;
+    void configureDisplay(const QVariantMap &settings);
     double cpuTotal() const;
     QVariantList cpuCores() const;
     double memPercent() const;

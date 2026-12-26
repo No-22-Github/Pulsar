@@ -1,0 +1,99 @@
+# Page 2 for an 8-column dashboard. Shanghai city centre, no device location needed.
+# Forecast data: MET Norway (CC BY 4.0). Daylight times: https://sunrise-sunset.org/
+[[source]]
+name = "sh_meteo"
+url = "https://api.met.no/weatherapi/locationforecast/2.0/compact?lat=31.2304&lon=121.4737"
+interval = 1800
+
+[[source]]
+name = "sh_sun"
+url = "https://api.sunrise-sunset.org/json?lat=31.2304&lng=121.4737&tzid=Asia%2FShanghai"
+interval = 3600
+
+[[block]]
+id = "sh_temp"
+source = "sh_meteo"
+title = "上海 · 气温预报"
+path = "properties.timeseries.0.data.instant.details.air_temperature"
+unit = "°C"
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_rh"
+source = "sh_meteo"
+title = "相对湿度"
+path = "properties.timeseries.0.data.instant.details.relative_humidity"
+unit = "%"
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_wind"
+source = "sh_meteo"
+title = "风速"
+path = "properties.timeseries.0.data.instant.details.wind_speed"
+unit = "m/s"
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_rain"
+source = "sh_meteo"
+title = "未来 1 小时降水"
+path = "properties.timeseries.0.data.next_1_hours.details.precipitation_amount"
+unit = "mm"
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_pressure"
+source = "sh_meteo"
+title = "海平面气压"
+path = "properties.timeseries.0.data.instant.details.air_pressure_at_sea_level"
+unit = "hPa"
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_cloud"
+source = "sh_meteo"
+title = "云量"
+path = "properties.timeseries.0.data.instant.details.cloud_area_fraction"
+unit = "%"
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_rise"
+source = "sh_sun"
+title = "上海 · 日出"
+path = "results.sunrise"
+unit = ""
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3
+
+[[block]]
+id = "sh_set"
+source = "sh_sun"
+title = "上海 · 日落"
+path = "results.sunset"
+unit = ""
+type = "metric"
+page = 2
+span_col = 4
+span_row = 3

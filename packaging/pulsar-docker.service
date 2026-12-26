@@ -1,0 +1,20 @@
+[Unit]
+Description=Pulsar local Docker monitor
+After=docker.service
+
+[Service]
+DynamicUser=yes
+Group=pulsar
+SupplementaryGroups=docker
+RuntimeDirectory=pulsar-docker
+RuntimeDirectoryMode=0750
+ExecStart=/usr/bin/python3 -I /usr/local/lib/pulsar-docker.py
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target

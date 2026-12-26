@@ -1,4 +1,5 @@
 [display]
+grid_columns = 8
 # 0, 90, 180, 270 clockwise. Scale is relative to the OS logical DPI.
 rotation = 0
 scale = 1.0
@@ -20,7 +21,8 @@ title = "CPU"
 path = "cpu"
 type = "ring"
 unit = "%"
-span_col = 1
+span_col = 4
+span_row = 4
 
 [[block]]
 id = "ram"
@@ -29,7 +31,8 @@ title = "MEM"
 path = "memory"
 type = "ring"
 unit = "%"
-span_col = 1
+span_col = 4
+span_row = 4
 
 [[block]]
 id = "disk"
@@ -38,7 +41,8 @@ title = "DISK (/)"
 path = "disk"
 type = "ring"
 unit = "%"
-span_col = 1
+span_col = 4
+span_row = 4
 
 [[block]]
 id = "bat"
@@ -47,7 +51,8 @@ title = "BATTERY"
 path = "battery"
 type = "ring"
 unit = "%"
-span_col = 1
+span_col = 4
+span_row = 4
 
 [[block]]
 id = "network"
@@ -56,7 +61,8 @@ title = "Network"
 path = "rx"
 type = "network"
 unit = "KiB/s"
-span_col = 2
+span_col = 8
+span_row = 2
 
 [[block]]
 id = "history"
@@ -65,4 +71,5 @@ title = "System History"
 path = "cpu"
 type = "history"
 unit = "%"
-span_col = 2
+span_col = 8
+span_row = 11

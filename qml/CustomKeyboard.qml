@@ -6,7 +6,9 @@ import QtQuick.Layouts
 Rectangle {
     id: keyboard
     width: parent ? parent.width : 720
-    height: terminalMode ? 320 : 270 // 终端模式稍高
+    readonly property real preferredHeight: terminalMode ? 320 : 270
+    height: Math.floor(Math.min(preferredHeight, parent ? parent.height * 0.52 : preferredHeight)
+                       * (compact ? 0.84 : 1))
     color: "#1C1E26" // 深空灰背景
     radius: 0 // 贴底无需圆角，或仅上方圆角
 
@@ -17,7 +19,9 @@ Rectangle {
     property var target: null // 当前控制的输入框
     property var terminalTarget: null // 当前控制的终端后端
     property bool terminalMode: false // 切换 1:普通 / 2:终端 模式
-    property bool showPreview: false // 是否显示按键气泡预览
+    property bool compact: false
+    property bool fastRepeat: false
+    property bool showPreview: terminalMode // 是否显示按键气泡预览
 
     signal enterClicked() // 回车键被点击信号
     signal hideClicked()  // 收起键盘信号
@@ -28,17 +32,17 @@ Rectangle {
     property bool isSym2: false
     property bool isCtrl: false // Terminal Ctrl状态
     property bool isAlt: false  // Terminal Alt状态
-    readonly property int layoutSpacing: 4
+    readonly property int layoutSpacing: height < 240 || width < 360 ? 2 : 4
     readonly property int layoutMargins: 4
     readonly property int extraRowCount: terminalMode ? 1 : 0
-    readonly property real terminalRowHeight: terminalMode ? 40 : 0
+    readonly property real terminalRowHeight: terminalMode ? Math.min(44, Math.floor(height * 0.19)) : 0
     readonly property real mainRowHeight: Math.max(
-        44,
+        1,
         (height - (layoutMargins * 2) - (layoutSpacing * (3 + extraRowCount)) - terminalRowHeight) / 4
     )
 
     // 动画
-    Behavior on y { NumberAnimation { duration: 250; easing.type: Easing.OutCubic } }
+    Behavior on y { NumberAnimation { duration: 145; easing.type: Easing.OutCubic } }
 
     // 防止点击穿透到下面
     MouseArea { 
@@ -98,6 +102,7 @@ Rectangle {
                 model: termRow
                 delegate: KeyButton {
                     text: modelData
+                    repeat: index >= 4
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     // 高亮 Ctrl/Alt 状态
@@ -232,7 +237,10 @@ Rectangle {
                         sendTerminalKey(Qt.Key_Backspace)
                     } else if (target && target.text.length > 0) {
                         var p = target.cursorPosition
-                        if (p > 0) target.remove(p - 1, p)
+                        if (target.selectionStart !== target.selectionEnd)
+                            target.remove(target.selectionStart, target.selectionEnd)
+                        else if (p > 0)
+                            target.remove(p - 1, p)
                     }
                 }
             }
@@ -287,7 +295,7 @@ Rectangle {
             KeyButton {
                 width: parent.unitWidth * 1.5; height: parent.height
                 text: terminalMode ? "Enter" : "Done"
-                color: "#2979FF"; textColor: "white"
+                primary: true
                 onClicked: {
                     enterClicked()
                     if (!terminalMode) {
@@ -301,101 +309,160 @@ Rectangle {
         }
     }
 
-    // --- 辅助组件：按键按钮 ---
-    component KeyButton : Rectangle {
-        id: keyBtnRoot
-        
-        property string text: ""
-        property string iconSource: ""
-        property color textColor: "white"
-        property bool highlighted: false
-        property bool repeat: false 
-        
-        implicitWidth: 40 
-        implicitHeight: 40
+    // Only one key may repeat. Fire once on contact, then pause before repeating.
+    property Item repeatKey: null
+    property Item previewKey: null
+    property string previewText: ""
+    property point previewPosition
 
-        signal clicked()
-        
-        // 视觉反馈：直接绑定 TapHandler 的 pressed 状态
-        // TapHandler 的状态管理由 C++ 底层处理，极难卡死
-        color: highlighted ? "#444" : (inputHandler.pressed ? "#666" : "#2D2D2D")
-        radius: 6
-
-        // 文本
+    function dismissPreview() {
+        previewHold.stop()
+        previewKey = null
+        previewText = ""
+    }
+    function previewPress(key) {
+        if (!terminalMode || !showPreview || !visible)
+            return
+        previewHold.stop()
+        previewKey = key
+        // Take a snapshot. Switching symbol pages can destroy the pressed delegate.
+        previewText = key.iconSource ? (key.repeat ? "⌫" : "⇧") : key.text
+        previewPosition = key.mapToItem(keyboard, key.width / 2, 0)
+    }
+    onShowPreviewChanged: if (!showPreview) dismissPreview()
+    onWidthChanged: dismissPreview()
+    onHeightChanged: dismissPreview()
+    Timer {
+        id: previewHold
+        // Keep quick taps visible without deferring text entry or queuing old previews.
+        interval: 115
+        onTriggered: keyboard.dismissPreview()
+    }
+    Timer {
+        id: repeatTimer
+        onTriggered: {
+            if (keyboard.visible && keyboard.repeatKey && keyboard.repeatKey.down) {
+                keyboard.repeatKey.triggerKey()
+                interval = keyboard.fastRepeat ? 44 : 80
+                restart()
+            }
+        }
+    }
+    Timer {
+        id: focusRestorer
+        interval: 1
+        onTriggered: {
+            if (keyboard.visible && keyboard.target)
+                keyboard.target.forceActiveFocus()
+        }
+    }
+    onVisibleChanged: {
+        if (!visible) {
+            repeatTimer.stop()
+            repeatKey = null
+            dismissPreview()
+            clearTerminalModifiers()
+        }
+    }
+    Rectangle {
+        id: preview
+        objectName: "keyPreview"
+        // Use the page's local coordinate system, including its display rotation.
+        parent: keyboard.parent
+        z: keyboard.z + 4
+        visible: keyboard.visible && keyboard.showPreview && keyboard.terminalMode && !!keyboard.previewText
+        width: Math.min(parent.width - 8, keyboard.previewText.length > 1 ? 72 : 54)
+        height: Math.min(58, Math.max(42, keyboard.mainRowHeight + 2))
+        x: Math.max(4, Math.min(parent.width - width - 4, keyboard.x + keyboard.previewPosition.x - width / 2))
+        y: Math.max(4, keyboard.y + keyboard.previewPosition.y - height - 8)
+        radius: 12
+        color: "#e4ecf6"
+        border.color: "#ffffff"
         Text {
-            anchors.centerIn: parent
-            text: parent.text; color: parent.textColor
-            font.pixelSize: 18; visible: parent.iconSource === ""
-        }
-        IconImage {
-            anchors.centerIn: parent
-            source: parent.iconSource; sourceSize: Qt.size(24, 24)
-            color: parent.textColor; visible: parent.iconSource !== ""
-        }
-
-        // 【核心修改】使用 TapHandler 代替 MouseArea
-        TapHandler {
-            id: inputHandler
-            
-            // 允许在按键范围内轻微滑动，只要松开时还在范围内就算点击
-            // 这对触摸屏非常友好，容错率高
-            gesturePolicy: TapHandler.ReleaseWithinBounds
-
-            onTapped: {
-                if (!keyBtnRoot.repeat) {
-                    triggerKey()
-                }
-            }
-
-            // 监听按下状态变化
-            onPressedChanged: {
-                if (pressed) {
-                    if (keyBtnRoot.repeat) {
-                        triggerKey()
-                        repeatTimer.restart()
-                    }
-                } else {
-                    repeatTimer.stop()
-                }
-            }
-
-            onCanceled: repeatTimer.stop()
-        }
-
-        // 【连发定时器】(逻辑不变)
-        Timer {
-            id: repeatTimer
-            interval: 120 
-            repeat: true
-            onTriggered: triggerKey()
-        }
-
-        // 【焦点归还定时器】(逻辑不变)
-        // 依然需要这个异步逻辑来防止焦点丢失
-        Timer {
-            id: focusRestorer
-            interval: 1
-            repeat: false
-            onTriggered: {
-                if (keyboard.target) {
-                    keyboard.target.forceActiveFocus()
-                }
-            }
-        }
-
-        // 【统一触发函数】
-        function triggerKey() {
-            keyBtnRoot.clicked()
-            focusRestorer.restart()
+            anchors.fill: parent
+            anchors.margins: 4
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            text: keyboard.previewText
+            textFormat: Text.PlainText
+            color: "#101820"
+            font.weight: Font.DemiBold
+            font.pixelSize: text.length > 1 ? 18 : 31
+            fontSizeMode: Text.Fit
+            minimumPixelSize: 12
         }
     }
 
-    // --- 辅助组件：字符按键 (封装大小写逻辑) ---
-    component CharKey : KeyButton {
-        Layout.fillWidth: true; Layout.preferredWidth: 1
-        Layout.minimumWidth: 0
-        Layout.fillHeight: true
-        onClicked: insertText(text)
+    component KeyButton : Rectangle {
+        id: keyBtnRoot
+
+        property string text: ""
+        property string iconSource: ""
+        property bool highlighted: false
+        property bool primary: false
+        property bool repeat: false
+        readonly property bool down: inputHandler.pressed
+        implicitWidth: 40
+        implicitHeight: 40
+
+        signal clicked()
+
+        color: down ? "#596D85" : primary ? "#2979FF" : highlighted ? "#315179" : "#2D2D2D"
+        radius: 6
+
+        Text {
+            anchors.centerIn: parent
+            width: Math.max(1, parent.width - 4)
+            horizontalAlignment: Text.AlignHCenter
+            text: keyBtnRoot.text
+            textFormat: Text.PlainText
+            color: "white"
+            font.pixelSize: Math.max(11, Math.min(18, parent.height * 0.51))
+            minimumPixelSize: 9
+            fontSizeMode: Text.HorizontalFit
+            visible: keyBtnRoot.iconSource === ""
+        }
+        IconImage {
+            anchors.centerIn: parent
+            source: keyBtnRoot.iconSource
+            sourceSize: Qt.size(24, 24)
+            width: Math.min(24, parent.height - 4)
+            height: width
+            color: "white"
+            visible: keyBtnRoot.iconSource !== ""
+        }
+        TapHandler {
+            id: inputHandler
+            margin: keyboard.layoutSpacing / 2
+            gesturePolicy: keyBtnRoot.repeat ? TapHandler.WithinBounds : TapHandler.ReleaseWithinBounds
+            onTapped: {
+                if (!keyBtnRoot.repeat)
+                    keyBtnRoot.triggerKey()
+            }
+            onPressedChanged: {
+                if (!pressed) {
+                    if (keyboard.repeatKey === keyBtnRoot) {
+                        repeatTimer.stop()
+                        keyboard.repeatKey = null
+                    }
+                    if (keyboard.previewKey === keyBtnRoot)
+                        previewHold.restart()
+                } else {
+                    keyboard.previewPress(keyBtnRoot)
+                    if (keyBtnRoot.repeat) {
+                        keyboard.repeatKey = keyBtnRoot
+                        keyBtnRoot.triggerKey()
+                        repeatTimer.interval = 390
+                        repeatTimer.restart()
+                    }
+                }
+            }
+        }
+        function triggerKey() {
+            clicked()
+            if (keyboard.target)
+                focusRestorer.restart()
+        }
     }
 
     // --- 逻辑函数 ---
@@ -414,9 +481,10 @@ Rectangle {
         }
 
         if (!target) return
-        var p = target.cursorPosition
-        var t = target.text
-        target.text = t.slice(0, p) + str + t.slice(p)
+        if (target.selectionStart !== target.selectionEnd)
+            target.remove(target.selectionStart, target.selectionEnd)
+        const p = target.cursorPosition
+        target.insert(p, str)
         target.cursorPosition = p + str.length
     }
 

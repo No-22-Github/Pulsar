@@ -1,0 +1,4 @@
+# Optional Beryl workaround. Install as pulsar.service.d/oled-blackout.conf
+# to keep the DSI panel awake and render black pixels on short POWER.
+[Service]
+Environment=PULSAR_OLED_BLACKOUT=1

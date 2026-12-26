@@ -10,7 +10,11 @@ class TerminalLineModel;
 class TerminalBackend : public QObject
 {
     Q_OBJECT
+    Q_PROPERTY(int sessionNumber READ sessionNumber CONSTANT)
     Q_PROPERTY(QObject* lineModel READ lineModel CONSTANT)
+    Q_PROPERTY(bool keyPreviews READ keyPreviews WRITE setKeyPreviews NOTIFY keyPreviewsChanged)
+    Q_PROPERTY(bool compactKeyboard READ compactKeyboard WRITE setCompactKeyboard NOTIFY compactKeyboardChanged)
+    Q_PROPERTY(bool fastRepeat READ fastRepeat WRITE setFastRepeat NOTIFY fastRepeatChanged)
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(bool connected READ connected NOTIFY connectedChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
@@ -28,10 +32,18 @@ class TerminalBackend : public QObject
     Q_PROPERTY(QColor foregroundColor READ foregroundColor NOTIFY colorSchemeChanged)
 
 public:
-    explicit TerminalBackend(QObject *parent = nullptr);
+    explicit TerminalBackend(QObject *parent = nullptr, int number = 1);
     ~TerminalBackend() override;
 
+    int sessionNumber() const { return m_sessionNumber; }
+    void setForeground(bool active);
     QObject *lineModel() const;
+    bool keyPreviews() const { return m_keyPreviews; }
+    void setKeyPreviews(bool enabled);
+    bool compactKeyboard() const { return m_compactKeyboard; }
+    void setCompactKeyboard(bool enabled);
+    bool fastRepeat() const { return m_fastRepeat; }
+    void setFastRepeat(bool enabled);
     bool running() const;
     bool connected() const;
     QString title() const;
@@ -45,12 +57,15 @@ public:
     int maxFontPixelSize() const;
     void setFontPixelSize(int fontPixelSize);
     QString colorScheme() const;
-    QStringList colorSchemeList() const;
+    static QStringList schemeNames();
+    static QStringList paletteFor(const QString &name);
+    void applyPreferences(const QVariantMap &prefs);
+    QStringList colorSchemeList() const { return schemeNames(); }
     void setColorScheme(const QString &name);
     QColor backgroundColor() const;
     QColor foregroundColor() const;
 
-    Q_INVOKABLE QStringList colorSchemeColors(const QString &name) const;
+    Q_INVOKABLE QStringList colorSchemeColors(const QString &name) const { return paletteFor(name); }
     Q_INVOKABLE void sendText(const QString &text);
     Q_INVOKABLE void sendCharacter(const QString &text, int modifiers = 0);
     Q_INVOKABLE void sendKey(int key, int modifiers = 0);
@@ -58,10 +73,14 @@ public:
     Q_INVOKABLE void resetTerminal();
     Q_INVOKABLE void clearTerminal();
     Q_INVOKABLE void clearScrollback();
+    Q_INVOKABLE QString selectionText(int startRow, int startCol, int endRow, int endCol) const;
     Q_INVOKABLE void copySelection(int startRow, int startCol, int endRow, int endCol);
     Q_INVOKABLE void pasteFromClipboard();
 
 signals:
+    void fastRepeatChanged();
+    void compactKeyboardChanged();
+    void keyPreviewsChanged();
     void screenChanged();
     void runningChanged();
     void connectedChanged();
@@ -109,8 +128,9 @@ private:
     void setPrivateMode(int mode, bool enabled);
 
     QString resolveShellPath() const;
-    QString selectionText(int startRow, int startCol, int endRow, int endCol) const;
 
+    const int m_sessionNumber;
+    bool m_foreground = true;
     struct ScreenState;
     ScreenState *m_mainScreen = nullptr;
     ScreenState *m_altScreen = nullptr;
@@ -119,6 +139,7 @@ private:
 
     QSocketNotifier *m_notifier = nullptr;
     QTimer *m_pollTimer = nullptr;
+    QTimer *m_renderTimer = nullptr;
 
     int m_masterFd = -1;
     qint64 m_childPid = -1;
@@ -132,6 +153,9 @@ private:
     int m_savedMainCursorColumn = 0;
     int m_fontPixelSize = 15;
 
+    bool m_keyPreviews = true;
+    bool m_compactKeyboard = false;
+    bool m_fastRepeat = false;
     bool m_running = false;
     bool m_connected = false;
     bool m_useAlternateScreen = false;

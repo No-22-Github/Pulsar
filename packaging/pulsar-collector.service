@@ -1,0 +1,21 @@
+[Unit]
+Description=Pulsar fallback metrics collector
+After=network.target pulsar.service
+ConditionPathExists=/var/lib/pulsar/board.toml
+
+[Service]
+User=pulsar
+StateDirectory=pulsar
+WorkingDirectory=/var/lib/pulsar
+Environment=HOME=/var/lib/pulsar
+ExecStart=/usr/local/bin/pulsar --collect --config /var/lib/pulsar/board.toml
+Restart=on-failure
+RestartSec=10
+Nice=10
+NoNewPrivileges=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target

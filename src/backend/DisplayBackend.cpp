@@ -7,6 +7,7 @@
 #include <QDir>
 #include <QDebug>
 #include <QEvent>
+#include <QKeyEvent>
 #include <QGuiApplication>
 #include <QSettings>
 #include <QSocketNotifier>
@@ -28,20 +29,14 @@ constexpr auto kDefaultTouchInhibitPath =
 
 constexpr auto kScreenOffMethodKey = "display/screenOffMethod";
 constexpr auto kScreenOffTimeoutKey = "display/screenOffTimeoutSec";
-constexpr int kDefaultScreenOffTimeoutSec = 120;
+constexpr int kDefaultScreenOffTimeoutSec = 0;
 constexpr int kMaxScreenOffTimeoutSec = 1800;
 constexpr auto kScreenOffMethodDpms = "dpms";
 constexpr auto kScreenOffMethodBacklight = "backlight";
 
-// Fixed settings file: systemd services do not get $HOME, and QSettings
-// user scope silently falls back to defaults when it cannot resolve one
-// (seen on device). An explicit path has no such dependency.
-constexpr auto kSettingsFile = "/etc/orbital/Orbital.conf";
-
 QSettings orbitalSettings()
 {
-    QDir().mkpath(QString::fromLatin1("/etc/orbital"));
-    return QSettings(QString::fromLatin1(kSettingsFile), QSettings::IniFormat);
+    return QSettings(QSettings::IniFormat, QSettings::UserScope, "Pulsar", "Display");
 }
 
 QString environmentOrFallback(const char *name, const QString &fallback)
@@ -93,11 +88,11 @@ DisplayBackend::DisplayBackend(QObject *parent)
     m_volumeKeyPaths = parsePathList(rawVolume);
 
     QSettings settings = orbitalSettings();
-    const QString stored = settings.value(QLatin1String(kScreenOffMethodKey),
-                                          QLatin1String(kScreenOffMethodDpms)).toString();
-    m_screenOffMethod = (stored == QLatin1String(kScreenOffMethodBacklight))
-        ? QLatin1String(kScreenOffMethodBacklight)
-        : QLatin1String(kScreenOffMethodDpms);
+    // Only opt into DRM power management on devices that support it.
+    const bool allowDpms = qEnvironmentVariableIntValue("PULSAR_ALLOW_DPMS") == 1;
+    m_screenOffMethod = allowDpms && settings.value(QLatin1String(kScreenOffMethodKey)).toString() == QLatin1String(kScreenOffMethodDpms)
+        ? QLatin1String(kScreenOffMethodDpms) : QLatin1String(kScreenOffMethodBacklight);
+    const bool standalone = QCoreApplication::instance()->property("standalone").toBool();
 
     bool timeoutOk = false;
     const int storedTimeout = settings.value(QLatin1String(kScreenOffTimeoutKey),
@@ -113,7 +108,12 @@ DisplayBackend::DisplayBackend(QObject *parent)
     connect(m_idleTimer, &QTimer::timeout, this, &DisplayBackend::onIdleTimeout);
 
     findBacklightPath();
-    initDrmPanel();
+    if (!standalone) {
+        m_screenOffTimeoutSec = 0;
+        return;
+    }
+    if (allowDpms)
+        initDrmPanel();
     initPowerKeyMonitor();
     initVolumeKeyMonitor();
 
@@ -247,6 +247,23 @@ void DisplayBackend::scheduleIdleTimer()
 
 bool DisplayBackend::eventFilter(QObject *watched, QEvent *event)
 {
+    // EGLFS also reports POWER through Qt. The evdev monitor already
+    // handles short presses on release, so never wake on the matching down.
+    if (event && !m_powerInputFds.isEmpty() &&
+        (event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const auto scan = key->nativeScanCode();
+        if (key->key() == Qt::Key_PowerOff || key->key() == Qt::Key_PowerDown ||
+            ((key->key() == Qt::Key_unknown || key->key() == 0) && (scan == KEY_POWER || scan == KEY_POWER + 8))) {
+            event->accept();
+            return true;
+        }
+    }
+    if (!m_isScreenOn && event && (event->type() == QEvent::TouchBegin ||
+        event->type() == QEvent::MouseButtonPress || event->type() == QEvent::KeyPress)) {
+        wakeScreen();
+        return true;
+    }
     // Any real user input seen by Qt restarts the idle countdown.
     // Passive: never consumes events.
     if (m_isScreenOn && m_screenOffTimeoutSec > 0 && event) {
@@ -264,7 +281,42 @@ bool DisplayBackend::eventFilter(QObject *watched, QEvent *event)
     return QObject::eventFilter(watched, event);
 }
 
+void DisplayBackend::configureDisplay(const QVariantMap &cfg)
+{
+    const bool enable = cfg.value("auto_brightness").toBool()
+        && QCoreApplication::instance()->property("standalone").toBool();
+    const int low = cfg.value("brightness_min", 8).toInt();
+    const int high = cfg.value("brightness_max", 75).toInt();
+    if (enable == m_autoBrightness && low == m_brightnessMin && high == m_brightnessMax)
+        return;
+    m_autoBrightness = enable;
+    m_brightnessMin = low;
+    m_brightnessMax = high;
+    m_curve = {};
+    m_manual.invalidate();
+    m_lastAmbient.invalidate();
+}
+
+void DisplayBackend::updateAmbientLight(double lux)
+{
+    if (!m_autoBrightness || !m_isScreenOn || m_backlightPath.isEmpty() || m_maxBrightness <= 0 ||
+        (m_manual.isValid() && m_manual.elapsed() < 30000) ||
+        (m_lastAmbient.isValid() && m_lastAmbient.elapsed() < 1900))
+        return;
+    m_lastAmbient.start();
+    const int next = m_curve.target(lux, m_brightnessPercent, m_brightnessMin, m_brightnessMax);
+    if (next != m_brightnessPercent)
+        applyBrightness(next);
+}
+
 void DisplayBackend::setBrightness(int percent)
+{
+    // A manual adjustment temporarily takes precedence over the light sensor.
+    m_manual.start();
+    applyBrightness(percent);
+}
+
+void DisplayBackend::applyBrightness(int percent)
 {
     if (percent < 0) {
         percent = 0;
@@ -275,10 +327,9 @@ void DisplayBackend::setBrightness(int percent)
     }
 
     const bool needWrite = (m_brightnessPercent != percent);
-    m_brightnessPercent = percent;
-
     if (!m_backlightPath.isEmpty() && m_maxBrightness > 0) {
         if (!m_isScreenOn) {
+            m_brightnessPercent = percent;
             emit brightnessChanged();
             return;
         }
@@ -290,9 +341,11 @@ void DisplayBackend::setBrightness(int percent)
 
         if (!Backend::writeTextFile(m_backlightPath + "/brightness", QString::number(actualVal))) {
             qDebug() << "Failed to write to" << m_backlightPath + "/brightness";
+            return;
         }
     }
 
+    m_brightnessPercent = percent;
     if (needWrite) {
         emit brightnessChanged();
     }
@@ -440,9 +493,15 @@ void DisplayBackend::toggleScreen()
 {
     m_isScreenOn = !m_isScreenOn;
 
-    // NOTE: no early return here on purpose - hiding windows and emitting
-    // screenStateChanged (which pauses stats polling) must also happen when
-    // no backlight node exists (e.g. dev machines).
+    // Keep the DDIC and scanout awake. Main.qml blanks every overlay on OLED.
+    if (qEnvironmentVariableIntValue("PULSAR_OLED_BLACKOUT") == 1) {
+        qInfo() << (m_isScreenOn ? "Screen ON" : "Screen OFF") << "(OLED black frame)";
+        scheduleIdleTimer();
+        emit screenStateChanged();
+        return;
+    }
+
+    const bool inhibit = !qEnvironmentVariableIsEmpty("ORBITAL_TOUCH_INHIBIT_PATH");
     const QString blPowerPath = m_backlightPath.isEmpty()
         ? QString()
         : m_backlightPath + "/bl_power";
@@ -451,9 +510,10 @@ void DisplayBackend::toggleScreen()
 
     if (m_isScreenOn) {
         qDebug() << "Screen ON (method:" << m_screenOffMethod << ")";
-        // Show windows first so the first frames are ready before the
-        // panel powers up, then force a repaint below.
-        setWindowsVisible(true);
+        if (inhibit) {
+            Backend::writeTextFile(m_touchInhibitPath, "0");
+            setWindowsVisible(true);
+        }
         if (useDpms) {
             setDpms(DRM_MODE_DPMS_ON);
         }
@@ -471,10 +531,6 @@ void DisplayBackend::toggleScreen()
             qDebug() << "Failed to write to" << m_backlightPath + "/brightness";
         }
 
-        if (!Backend::writeTextFile(m_touchInhibitPath, "0")) {
-            qDebug() << "Failed to write to" << m_touchInhibitPath;
-        }
-
         QTimer::singleShot(50, this, []() {
             const auto windows = QGuiApplication::allWindows();
             for (QWindow *win : windows) {
@@ -483,18 +539,14 @@ void DisplayBackend::toggleScreen()
         });
     } else {
         qDebug() << "Screen OFF (method:" << m_screenOffMethod << ")";
-        // Stop the Qt render loop first: hidden windows produce no frames,
-        // so the GPU can idle even though the process keeps running.
-        // Wake-up still works because power/volume keys are monitored via
-        // evdev (QSocketNotifier), independent of window visibility.
-        setWindowsVisible(false);
+        // Keep the surface mapped for touch wake unless explicitly inhibited.
+        if (inhibit) {
+            Backend::writeTextFile(m_touchInhibitPath, "1");
+            setWindowsVisible(false);
+        }
 
         if (haveBacklight && !Backend::writeTextFile(blPowerPath, "1")) {
             qDebug() << "Failed to write to" << blPowerPath;
-        }
-
-        if (!Backend::writeTextFile(m_touchInhibitPath, "1")) {
-            qDebug() << "Failed to write to" << m_touchInhibitPath;
         }
 
         if (useDpms) {

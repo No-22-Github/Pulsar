@@ -1,5 +1,18 @@
 #include "Backdrop.h"
+#include "VideoPaper.h"
+#include "GridDefaults.h"
+#include <QScreen>
+#include <QFont>
+#include <QEvent>
+#include <QTimer>
+#include <QElapsedTimer>
+
 #include "Board.h"
+#include "Collector.h"
+#include "FrameStats.h"
+#ifdef Q_OS_LINUX
+#include "SystemMonitor.h"
+#endif
 #include <QDir>
 #include <QFile>
 #include <QGuiApplication>
@@ -16,6 +29,62 @@
 #ifdef PULSAR_TEST_UI
 #include "../tests/Interaction.h"
 #endif
+class Activity : public QObject {
+  public:
+    explicit Activity(QQuickWindow *window) : window(window) {
+        for (auto timer : {&dim, &black}) {
+            timer->setSingleShot(true);
+            timer->setTimerType(Qt::PreciseTimer);
+        }
+        connect(&dim, &QTimer::timeout, this, [window] { window->setProperty("dimmed", true); });
+        connect(&black, &QTimer::timeout, this, [window] { window->setProperty("blacked", true); });
+    }
+    void configure(const QVariantMap &cfg) {
+        dim.stop();
+        black.stop();
+        dim.setInterval(cfg["idle_dim_seconds"].toInt() * 1000);
+        black.setInterval(cfg["idle_black_seconds"].toInt() * 1000);
+        wake();
+    }
+  private:
+    QQuickWindow *window;
+    QTimer dim, black;
+    void wake() {
+        if (window->property("blacked").toBool()) window->setProperty("blacked", false);
+        if (window->property("dimmed").toBool()) window->setProperty("dimmed", false);
+        if (dim.interval()) dim.start();
+        if (black.interval()) black.start();
+    }
+    bool eventFilter(QObject *, QEvent *event) override {
+        switch (event->type()) {
+        case QEvent::TouchBegin:
+        case QEvent::TouchUpdate:
+        case QEvent::TouchEnd:
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseMove:
+        case QEvent::KeyPress:
+        case QEvent::Wheel:
+            if (dim.interval() || black.interval()) {
+                // The first tap on a black screen only wakes it. Let the platform's
+                // power handler wake a physically sleeping panel first.
+                if (event->type() == QEvent::MouseMove && window->property("blacked").toBool())
+                    return false;
+                const bool consume = window->property("blacked").toBool() &&
+                                     window->property("panelOn").toBool();
+                wake();
+                if (consume) {
+                    event->accept();
+                    return true;
+                }
+            }
+            break;
+        default:
+            break;
+        }
+        return false;
+    }
+};
+
 int main(int argc, char **argv) {
     QCoreApplication::setApplicationName("Pulsar");
     QCoreApplication::setOrganizationName("Pulsar");
@@ -28,6 +97,7 @@ int main(int argc, char **argv) {
     cli.addVersionOption();
     cli.addOption({"config", "Path to board.toml", "path"});
     cli.addOption({"check", "Validate TOML without opening a window", "path"});
+    cli.addOption({"collect", "Collect metrics without a display when the dashboard is closed"});
     cli.addOption({"standalone", "Use the device profile and fullscreen"});
     cli.addOption({"fullscreen", "Start in fullscreen"});
     cli.addOption({"no-terminal", "Disable local PTY"});
@@ -70,6 +140,16 @@ int main(int argc, char **argv) {
         qCritical() << error;
         return 2;
     }
+    if (cli.isSet("collect")) {
+        if (first || cli.isSet("web") || cli.isSet("capture") || cli.isSet("standalone")) {
+            qCritical() << "--collect requires an existing profile and no UI options";
+            return 2;
+        }
+        return collect(argc, argv, path);
+    }
+    DisplayLease displayLease(path);
+    if (!displayLease.claim())
+        qWarning() << "Could not mark dashboard as active";
     bool standalone = cli.isSet("standalone");
 #ifdef Q_OS_LINUX
     if (standalone) {
@@ -90,10 +170,26 @@ int main(int argc, char **argv) {
     }
 #endif
     QGuiApplication app(argc, argv);
+    if (qEnvironmentVariableIntValue("PULSAR_PVR") == 1)
+        qunsetenv("LD_PRELOAD"); // Keep the display bridge out of PTY children.
     cli.process(args);
     QQuickStyle::setStyle("Basic");
     Board board(path);
     board.terminal = !cli.isSet("no-terminal") && geteuid() != 0;
+    if (first && (standalone || cli.isSet("fullscreen")) && app.primaryScreen()) {
+        auto screen = app.primaryScreen();
+        raw = initialGrid(raw, screen->size(),
+                          physicalPixels(screen->size(), screen->devicePixelRatio(), standalone));
+    }
+    const auto defaultFont = app.font();
+    QObject::connect(&board, &Board::layoutChanged, &app, [&] {
+        auto family = board.display()["font_family"].toString();
+        auto font = defaultFont;
+        if (!family.isEmpty())
+            font.setFamily(family);
+        if (app.font() != font)
+            app.setFont(font);
+    });
     error = board.apply(raw, first);
     if (!error.isEmpty()) {
         qCritical() << error;
@@ -110,14 +206,54 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    qmlRegisterType<VideoPaper>("MyDesktop.Backend", 1, 0, "VideoPaper");
+    qmlRegisterModule("MyDesktop.Backend", 1, 0);
+#ifdef Q_OS_LINUX
+    QCoreApplication::instance()->setProperty("standalone", standalone);
+    SystemMonitor device;
+    device.configureDisplay(board.display());
+    QObject::connect(&board, &Board::layoutChanged, &device,
+                     [&] { device.configureDisplay(board.display()); });
+#endif
     QQmlApplicationEngine engine;
+    auto context = engine.rootContext();
+#ifdef Q_OS_LINUX
+    context->setContextProperty("linuxMonitor", &device);
+#else
+    context->setContextProperty("linuxMonitor", QVariant::fromValue<QObject *>(nullptr));
+#endif
+    context->setContextProperty("cachePages", QGuiApplication::platformName() == "eglfs" &&
+                                                  !qEnvironmentVariableIsSet("PULSAR_NO_PAGE_CACHE"));
+    context->setContextProperty("appName", QCoreApplication::applicationName());
+    context->setContextProperty("appBuildHash", QCoreApplication::applicationVersion());
+    context->setContextProperty("standaloneDevice", standalone);
+    context->setContextProperty("oledBlackout", qEnvironmentVariableIntValue("PULSAR_OLED_BLACKOUT") == 1);
+    context->setContextProperty("allowDpms", qEnvironmentVariableIntValue("PULSAR_ALLOW_DPMS") == 1);
     engine.addImageProvider("surface", new Backdrop());
     engine.rootContext()->setContextProperty("board", &board);
     engine.rootContext()->setContextProperty("kiosk", standalone || cli.isSet("fullscreen"));
-    engine.load(QUrl("qrc:/MyDesktop/Backend/qml/Panel.qml"));
+    engine.load(QUrl("qrc:/MyDesktop/Backend/qml/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
     auto window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+    QObject::connect(window, &QQuickWindow::frameSwapped, window,
+                     [] { FrameStats::instance().swap(); }, Qt::DirectConnection);
+    Activity activity(window);
+    app.installEventFilter(&activity);
+    auto refresh = [&] { activity.configure(board.display()); };
+    QObject::connect(&board, &Board::layoutChanged, window, refresh);
+    refresh();
+    if (qEnvironmentVariableIsSet("PULSAR_FRAME_TRACE")) {
+        QObject::connect(
+            window, &QQuickWindow::frameSwapped, window,
+            [] {
+                static QElapsedTimer clock;
+                if (clock.isValid())
+                    qInfo() << "frame-us" << clock.nsecsElapsed() / 1000;
+                clock.start();
+            },
+            Qt::DirectConnection);
+    }
     if (cli.isSet("capture"))
         QTimer::singleShot(3900, window, [&] {
             auto im = window->grabWindow();

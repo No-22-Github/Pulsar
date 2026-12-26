@@ -63,7 +63,7 @@ Rectangle {
             Layout.bottomMargin: 10
             spacing: 10
             clip: true
-            model: root.pluginManager ? root.pluginManager.plugins : []
+            model: root.pluginManager ? root.pluginManager.plugins.filter(p => String(p.pageUrl)) : []
 
             delegate: Rectangle {
                 width: ListView.view.width - 40

@@ -15,6 +15,8 @@ class PluginManager : public QObject
 public:
     explicit PluginManager(QObject *parent = nullptr);
 
+    static PluginManager *shared();
+    QVariantMap cards() const;
     void addRoot(const QUrl &root);
     void scan();
 

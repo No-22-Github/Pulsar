@@ -1,6 +1,7 @@
 #include "SystemStatsBackend.h"
 
 #include "SystemHelpers.h"
+#include "../DeviceHealth.h"
 
 #include <QDir>
 #include <QFile>
@@ -325,54 +326,30 @@ void SystemStatsBackend::readDiskInfo()
 
 void SystemStatsBackend::readBatteryInfo()
 {
-    if (m_batteryPath.isEmpty()) {
-        QDir dir("/sys/class/power_supply/");
-        const QStringList entries = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const QString &entry : entries) {
-            const QString type = Backend::readTextFile(dir.filePath(entry) + "/type");
-            if (type.trimmed() == "Battery") {
-                m_batteryPath = dir.filePath(entry);
-                break;
-            }
-        }
-    }
-
-    if (m_batteryPath.isEmpty()) {
-        m_batState = "No Battery";
-        return;
-    }
-
-    const long capacity = Backend::readTextFile(m_batteryPath + "/capacity").toLong();
-    const QString status = Backend::readTextFile(m_batteryPath + "/status").trimmed();
-    const long voltageUv = Backend::readTextFile(m_batteryPath + "/voltage_now").toLong();
-    const long tempDeci = Backend::readTextFile(m_batteryPath + "/temp").toLong();
-    long energyFull = Backend::readTextFile(m_batteryPath + "/energy_full").toLong();
-    if (energyFull == 0) {
-        energyFull = Backend::readTextFile(m_batteryPath + "/charge_full").toLong();
-    }
-
-    long energyDesign = Backend::readTextFile(m_batteryPath + "/energy_full_design").toLong();
-    if (energyDesign == 0) {
-        energyDesign = Backend::readTextFile(m_batteryPath + "/charge_full_design").toLong();
-    }
-
-    m_batPercent = capacity;
-    m_batState = status;
-
+    const auto health = DeviceHealth::sample();
+    m_batPercent = health.value("battery", -1).toInt();
+    m_batState = health.value("batteryNote", "No Battery").toString();
     QVariantMap details;
-    details["Voltage"] = QString::number(voltageUv / 1000000.0, 'f', 2) + " V";
-    details["Temperature"] = QString::number(tempDeci / 10.0, 'f', 1) + " °C";
-
-    if (energyDesign > 0) {
-        const double health = static_cast<double>(energyFull) / energyDesign * 100.0;
-        details["Health"] = QString::number(health, 'f', 1) + "%";
-        details["Design Cap"] = QString::number(energyDesign / 1000) + " Wh/Ah";
-        details["Full Cap"] = QString::number(energyFull / 1000) + " Wh/Ah";
-    } else {
-        details["Health"] = "Unknown";
-    }
-
-    details["Path"] = m_batteryPath;
+    details["Status"] = m_batState;
+    if (health.contains("batteryOnline"))
+        details["External power"] = health["batteryOnline"].toBool() ? "Online" : "Offline";
+    if (health.value("batteryEstimated").toBool())
+        details["Capacity source"] = "Voltage estimate";
+    if (health.contains("batteryHealth"))
+        details["Health"] = health["batteryHealth"];
+    auto field = [&](const QString &key, const QString &label, const QString &unit, int precision) {
+        if (health.contains(key))
+            details[label] = QString::number(health[key].toDouble(), 'f', precision) + unit;
+    };
+    field("batteryVoltage", "Voltage", " V", 3);
+    field("batteryCurrent", "Current", " mA", 1);
+    field("batteryPower", "Battery power", " W", 3);
+    field("batteryTemp", "Battery temperature", " °C", 1);
+    field("pmicTemp", "Charger IC", " °C", 1);
+    field("batteryCapacityRatio", "Full / design", "%", 1);
+    field("batteryFull", "Full Cap", health["batteryUnit"].toString(), 2);
+    field("batteryDesign", "Design Cap", health["batteryUnit"].toString(), 2);
+    field("batteryCycles", "Cycles", "", 0);
     m_batDetails = details;
 }
 

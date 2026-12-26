@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../DeviceHealth.h"
 #include <QList>
 #include <QObject>
 #include <QString>
@@ -23,6 +24,8 @@ public:
     ~DisplayBackend() override;
 
     int brightness() const;
+    void configureDisplay(const QVariantMap &settings);
+    void updateAmbientLight(double lux);
     bool isScreenOn() const;
     QString screenOffMethod() const;
     void setScreenOffMethod(const QString &method);
@@ -61,6 +64,7 @@ private:
     void setWindowsVisible(bool visible);
     void findBacklightPath();
     void readBrightness();
+    void applyBrightness(int percent);
     void initDrmPanel();
     void tryOpenDrmDevice(const QString &drmDev);
     int findDrmMasterFd(const QString &drmDevPath);
@@ -70,6 +74,12 @@ private:
     QString m_touchInhibitPath;
     QStringList m_powerKeyPaths;
     QStringList m_volumeKeyPaths;
+    bool m_autoBrightness = false;
+    int m_brightnessMin = 8;
+    int m_brightnessMax = 75;
+    DeviceHealth::LightCurve m_curve;
+    QElapsedTimer m_lastAmbient;
+    QElapsedTimer m_manual;
     int m_maxBrightness = 0;
     int m_brightnessPercent = 50;
 

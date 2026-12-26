@@ -8,21 +8,49 @@ Page {
     background: Rectangle { color: "#121212" }
 
     required property var terminalBackend
+    readonly property var manager: typeof board === "undefined" ? null : board
+    property var pendingClose: null
+
+    function selectCurrentShell() {
+        terminalKeyboard.repeatKey = null
+        terminalKeyboard.dismissPreview()
+        terminalKeyboard.clearTerminalModifiers()
+        terminalView.clearSelection()
+        terminalView.followOutput = true
+        terminalBackend = manager.currentShell
+        if (!terminalBackend) {
+            stackView.pop(StackView.Immediate)
+            return
+        }
+        terminalView.syncTerminalSize()
+        terminalView.scrollToBottom()
+        focusTerminalView()
+        Qt.callLater(tabs.reveal)
+    }
+
+    Connections {
+        target: terminalPage.manager
+        function onCurrentShellChanged() { terminalPage.selectCurrentShell() }
+        function onTerminalSessionsChanged() { Qt.callLater(tabs.reveal) }
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+T"
+        enabled: terminalPage.visible && !pendingClose && !!manager
+        onActivated: manager.newShell()
+    }
+    Shortcut {
+        sequence: "Ctrl+Shift+W"
+        enabled: terminalPage.visible && !pendingClose && !!manager
+        onActivated: pendingClose = terminalBackend
+    }
 
     property bool keyboardVisible: Qt.platform.os !== "osx"
+    readonly property bool shortScreen: height < 540
     property string toastMessage: ""
 
     function showToast(message) {
         toastMessage = message
         toastTimer.restart()
-    }
-
-    function adjustFontSize(delta) {
-        var nextSize = terminalBackend.fontPixelSize + delta
-        if (nextSize === terminalBackend.fontPixelSize)
-            return
-        terminalBackend.fontPixelSize = nextSize
-        showToast("Font " + terminalBackend.fontPixelSize + " px")
     }
 
     function focusTerminalView() {
@@ -44,7 +72,7 @@ Page {
 
         signal clicked()
 
-        implicitHeight: compact ? 32 : 38
+        implicitHeight: compact ? (terminalPage.shortScreen ? 32 : 38) : 42
         implicitWidth: Math.max(compact ? 58 : 86, label.implicitWidth + (compact ? 22 : 28))
         radius: control.compact ? 10 : 12
         border.width: 1
@@ -72,42 +100,22 @@ Page {
 
         TapHandler {
             id: buttonArea
+            margin: 2
             enabled: control.enabled
             gesturePolicy: TapHandler.DragThreshold
             onTapped: control.clicked()
         }
     }
 
-    component TerminalBadge : Rectangle {
-        id: badge
-
-        property string label: ""
-
-        implicitHeight: 32
-        implicitWidth: badgeText.implicitWidth + 22
-        radius: 10
-        color: "#131821"
-        border.width: 1
-        border.color: "#2F3847"
-
-        Text {
-            id: badgeText
-            anchors.centerIn: parent
-            text: badge.label
-            color: "#AAB6C5"
-            font.pixelSize: 12
-            font.bold: true
-        }
-    }
-
     ColumnLayout {
+        enabled: !pendingClose && !!terminalBackend
         anchors.fill: parent
         anchors.bottomMargin: keyboardVisible ? terminalKeyboard.height : 0
         spacing: 0
 
         Rectangle {
             Layout.fillWidth: true
-            height: 68
+            Layout.preferredHeight: shortScreen ? 40 : 58
             color: "#1a1f29"
 
             RowLayout {
@@ -125,7 +133,7 @@ Page {
                     IconImage {
                         anchors.centerIn: parent
                         source: "qrc:/MyDesktop/Backend/assets/back.svg"
-                        sourceSize: Qt.size(48, 48)
+                        sourceSize: shortScreen ? Qt.size(32, 32) : Qt.size(48, 48)
                         color: "white"
                     }
 
@@ -136,13 +144,21 @@ Page {
                     }
                 }
 
+                Item {
+                    id: compactTabs
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    visible: shortScreen && !!manager
+                }
                 ColumnLayout {
+                    visible: !compactTabs.visible
                     spacing: 2
                     Layout.fillWidth: true
                     Layout.alignment: Qt.AlignVCenter
 
                     Text {
                         text: "Terminal"
+                        Layout.fillWidth: true
                         color: "white"
                         font.bold: true
                         font.pixelSize: 21
@@ -150,7 +166,10 @@ Page {
                     }
 
                     Text {
-                        text: terminalPage.terminalBackend.title || "Shell"
+                        visible: !shortScreen
+                        text: manager ? manager.terminalSessions.length + " / " + manager.shellLimit + " sessions"
+                                      : terminalPage.terminalBackend?.title || "Shell"
+                        textFormat: Text.PlainText
                         color: "#93A1B3"
                         font.pixelSize: 11
                         elide: Text.ElideMiddle
@@ -168,17 +187,26 @@ Page {
             }
         }
 
+        Item {
+            id: portraitTabs
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            visible: !shortScreen && !!manager
+        }
+
         Rectangle {
             Layout.fillWidth: true
-            height: 56
+            Layout.preferredHeight: shortScreen ? 38 : 48
             color: "#141821"
 
             Flickable {
+                id: toolbar
                 anchors.fill: parent
                 anchors.leftMargin: 10
                 anchors.rightMargin: 10
                 contentWidth: actionRow.implicitWidth
                 contentHeight: height
+                flickableDirection: Flickable.HorizontalFlick
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
 
@@ -186,22 +214,6 @@ Page {
                     id: actionRow
                     spacing: 8
                     anchors.verticalCenter: parent.verticalCenter
-
-                    TerminalPillButton {
-                        text: "A-"
-                        enabled: terminalPage.terminalBackend.fontPixelSize > terminalPage.terminalBackend.minFontPixelSize
-                        onClicked: terminalPage.adjustFontSize(-1)
-                    }
-
-                    TerminalBadge {
-                        label: terminalPage.terminalBackend.fontPixelSize + " px"
-                    }
-
-                    TerminalPillButton {
-                        text: "A+"
-                        enabled: terminalPage.terminalBackend.fontPixelSize < terminalPage.terminalBackend.maxFontPixelSize
-                        onClicked: terminalPage.adjustFontSize(1)
-                    }
 
                     TerminalPillButton { text: "Ctrl+C"; onClicked: terminalPage.terminalBackend.sendKey(Qt.Key_C, Qt.ControlModifier) }
                     TerminalPillButton { text: "Ctrl+D"; onClicked: terminalPage.terminalBackend.sendKey(Qt.Key_D, Qt.ControlModifier) }
@@ -244,13 +256,6 @@ Page {
 
                     TerminalPillButton { text: "Clear"; accentColor: "#4C566A"; onClicked: terminalPage.terminalBackend.clearTerminal() }
                     TerminalPillButton { text: "Reset"; prominent: true; accentColor: "#81A1C1"; onClicked: terminalPage.terminalBackend.resetTerminal() }
-                    TerminalPillButton {
-                        text: "Theme"
-                        accentColor: "#B48EAD"
-                        onClicked: stackView.push("qrc:/MyDesktop/Backend/qml/TerminalColorSchemePage.qml", {
-                            "terminalBackend": terminalPage.terminalBackend
-                        })
-                    }
                 }
             }
         }
@@ -262,7 +267,8 @@ Page {
             TerminalView {
                 id: terminalView
                 anchors.fill: parent
-                anchors.margins: 14
+                anchors.margins: shortScreen ? 3 : 7
+                leftPadding: 4
                 terminalBackend: terminalPage.terminalBackend
             }
 
@@ -274,7 +280,7 @@ Page {
                 color: "#161B24"
                 border.color: "#2F3847"
                 border.width: 1
-                visible: !terminalPage.terminalBackend.running
+                visible: !!terminalBackend && !terminalPage.terminalBackend.running
 
                 ColumnLayout {
                     id: stoppedContent
@@ -291,7 +297,7 @@ Page {
                     }
 
                     Text {
-                        text: terminalPage.terminalBackend.statusText
+                        text: terminalPage.terminalBackend?.statusText ?? ""
                         color: "#9DA9B8"
                         font.pixelSize: 12
                         wrapMode: Text.WordWrap
@@ -313,13 +319,212 @@ Page {
         }
     }
 
+    // Place the same scrolling strip in the header on short displays.
+    Rectangle {
+        parent: shortScreen ? compactTabs : portraitTabs
+        anchors.fill: parent
+        color: "#141821"
+
+        Flickable {
+            id: tabs
+            objectName: "terminalTabs"
+            anchors.fill: parent
+            anchors.leftMargin: 6
+            anchors.rightMargin: addTab.width + 4
+            contentWidth: tabRow.implicitWidth
+            contentHeight: height
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            clip: true
+            function reveal() {
+                tabRow.forceLayout()
+                cancelFlick()
+                for (let i = 0; i < tabRepeater.count; ++i) {
+                    const tab = tabRepeater.itemAt(i)
+                    if (!tab || !tab.selected)
+                        continue
+                    if (tab.x < contentX)
+                        contentX = tab.x
+                    else if (tab.x + tab.width > contentX + width)
+                        contentX = tab.x + tab.width - width
+                    break
+                }
+                contentX = Math.max(0, Math.min(contentX, contentWidth - width))
+            }
+            onContentWidthChanged: Qt.callLater(reveal)
+            onWidthChanged: Qt.callLater(reveal)
+            Component.onCompleted: Qt.callLater(reveal)
+
+            Row {
+                id: tabRow
+                spacing: 4
+                Repeater {
+                    id: tabRepeater
+                    model: terminalPage.manager?.terminalSessions ?? []
+                    delegate: Rectangle {
+                        id: tab
+                        required property var modelData
+                        required property int index
+                        readonly property bool selected: modelData === terminalPage.terminalBackend
+                        objectName: "shellTab" + index
+                        // Selection must not reflow neighbouring titles or change elision.
+                        width: Math.max(96, Math.min(tabs.width, 148))
+                        height: tabs.height - 4
+                        y: 2
+                        radius: 8
+                        color: selected ? "#25374b" : tabTap.pressed ? "#262f3d" : "transparent"
+
+                        Item {
+                            anchors.fill: parent
+                            anchors.rightMargin: exitTab.width
+                            Rectangle {
+                                anchors.left: parent.left
+                                anchors.leftMargin: 9
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 7
+                                height: width
+                                radius: width / 2
+                                color: tab.modelData?.running ? "#94ceac" : "#e8a282"
+                            }
+                            Text {
+                                anchors.fill: parent
+                                anchors.leftMargin: 22
+                                anchors.rightMargin: 4
+                                text: (tab.modelData?.sessionNumber ?? "") + "  " +
+                                      (tab.modelData?.running ? tab.modelData.title : "Stopped")
+                                color: tab.selected ? "#f5f9ff" : "#aebdce"
+                                textFormat: Text.PlainText
+                                verticalAlignment: Text.AlignVCenter
+                                elide: Text.ElideRight
+                                font.pixelSize: 13
+                            }
+                        }
+                        TapHandler {
+                            id: tabTap
+                            enabled: !tab.selected
+                            gesturePolicy: TapHandler.DragThreshold
+                            onTapped: terminalPage.manager.switchShell(tab.modelData)
+                        }
+                        Rectangle {
+                            id: exitTab
+                            objectName: tab.selected ? "closeShell" : ""
+                            visible: tab.selected
+                            anchors.right: parent.right
+                            width: 38
+                            height: parent.height
+                            radius: 8
+                            color: exitTap.pressed ? "#5b3941" : "transparent"
+                            Text { anchors.centerIn: parent; text: "×"; color: "#c5d3e1"; font.pixelSize: 21 }
+                            TapHandler {
+                                id: exitTap
+                                gesturePolicy: TapHandler.DragThreshold
+                                onTapped: terminalPage.pendingClose = tab.modelData
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Rectangle {
+            id: addTab
+            objectName: "newShell"
+            anchors.right: parent.right
+            width: 44
+            height: parent.height
+            enabled: !!manager && manager.terminalSessions.length < manager.shellLimit
+            radius: 8
+            color: addTap.pressed ? "#25374b" : "transparent"
+            Text {
+                anchors.centerIn: parent
+                text: "+"
+                color: addTab.enabled ? "#dfedff" : "#566477"
+                font.pixelSize: 23
+            }
+            TapHandler {
+                id: addTap
+                gesturePolicy: TapHandler.DragThreshold
+                onTapped: manager.newShell()
+            }
+        }
+    }
+
+    Rectangle {
+        parent: terminalPage
+        anchors.fill: parent
+        visible: !!pendingClose
+        z: 1100
+        color: "#aa080b11"
+        onVisibleChanged: {
+            if (visible) forceActiveFocus()
+            else terminalPage.focusTerminalView()
+        }
+        Keys.onEscapePressed: pendingClose = null
+        MouseArea { anchors.fill: parent; onClicked: pendingClose = null }
+
+        Rectangle {
+            anchors.centerIn: parent
+            width: Math.min(parent.width - 32, 320)
+            height: prompt.implicitHeight + 36
+            radius: 14
+            color: "#1a212e"
+            border.color: "#3a4658"
+            MouseArea { anchors.fill: parent }
+            Column {
+                id: prompt
+                anchors.centerIn: parent
+                width: parent.width - 36
+                spacing: 14
+                Text {
+                    width: parent.width
+                    text: "Close session " + (pendingClose?.sessionNumber ?? "") + "?"
+                    color: "white"
+                    font.pixelSize: 18
+                    font.bold: true
+                }
+                Text {
+                    width: parent.width
+                    text: pendingClose?.running ? "This ends the shell and clears its scrollback. Running commands may be interrupted."
+                                                : "This clears the session’s scrollback."
+                    wrapMode: Text.WordWrap
+                    color: "#b1bdcc"
+                    font.pixelSize: 14
+                }
+                Row {
+                    anchors.right: parent.right
+                    spacing: 12
+                    TerminalPillButton {
+                        objectName: "cancelCloseShell"
+                        text: "Cancel"
+                        compact: false
+                        onClicked: pendingClose = null
+                    }
+                    TerminalPillButton {
+                        objectName: "confirmCloseShell"
+                        text: "Close"
+                        compact: false
+                        color: pressed ? "#ad4850" : "#823640"
+                        onClicked: {
+                            const target = pendingClose
+                            pendingClose = null
+                            manager.closeShell(target)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     CustomKeyboard {
         id: terminalKeyboard
         parent: terminalPage
         width: parent.width
         z: 999
-        visible: keyboardVisible
+        visible: keyboardVisible && !pendingClose && !!terminalBackend
         terminalMode: true
+        showPreview: terminalPage.terminalBackend?.keyPreviews ?? true
+        compact: !!terminalPage.terminalBackend?.compactKeyboard
+        fastRepeat: !!terminalPage.terminalBackend?.fastRepeat
         terminalTarget: terminalPage.terminalBackend
     }
 

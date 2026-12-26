@@ -13,8 +13,10 @@ Environment=XDG_RUNTIME_DIR=/run/pulsar
 RuntimeDirectory=pulsar
 TTYPath=/dev/tty1
 StandardInput=tty
+StandardOutput=journal
+StandardError=journal
 TTYReset=yes
-ExecStart=/usr/local/bin/pulsar --standalone --no-terminal --config /var/lib/pulsar/board.toml
+ExecStart=/usr/local/bin/pulsar --standalone --config /var/lib/pulsar/board.toml
 NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=4

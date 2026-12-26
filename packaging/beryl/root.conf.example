@@ -1,0 +1,15 @@
+# Optional Beryl-only override. Keep the root profile separate from the unprivileged one.
+[Service]
+User=root
+Group=root
+StateDirectory=
+StateDirectory=pulsar-root
+StateDirectoryMode=0700
+RuntimeDirectory=
+RuntimeDirectory=pulsar-root
+RuntimeDirectoryMode=0700
+WorkingDirectory=/var/lib/pulsar-root
+Environment=HOME=/var/lib/pulsar-root
+Environment=XDG_RUNTIME_DIR=/run/pulsar-root
+Environment=PULSAR_PROFILE=/var/lib/pulsar-root/board.toml
+Environment=PULSAR_SYSTEMD_UNITS=example.service

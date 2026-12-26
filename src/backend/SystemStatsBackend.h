@@ -73,5 +73,4 @@ private:
     QString m_netTxSpeed = "0 B/s";
     QString m_loadAverage = "0.00 / 0.00 / 0.00";
     QVariantList m_netInterfaces;
-    QString m_batteryPath;
 };

@@ -1,0 +1,19 @@
+#!/bin/bash
+set -euo pipefail
+export LD_LIBRARY_PATH=/opt/pulsar/usr/lib/aarch64-linux-gnu
+export QT_PLUGIN_PATH=$LD_LIBRARY_PATH/qt6/plugins
+export QML_IMPORT_PATH=$LD_LIBRARY_PATH/qt6/qml
+export FONTCONFIG_FILE=/opt/pulsar/font.conf
+export QT_SCALE_FACTOR=2.55
+export QT_QPA_FB_HIDECURSOR=1
+export ORBITAL_POWER_KEY_PATH=/dev/input/event1
+export ORBITAL_VOLUME_KEY_PATH=/dev/input/event0,/dev/input/event1
+if [[ ${PULSAR_PVR:-0} == 1 ]]; then
+    export QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms
+    export QT_QPA_EGLFS_HIDECURSOR=1 QT_QPA_EGLFS_KMS_CONFIG=/opt/pulsar/kms.json
+    export NODEVICE_SELECT=1 GALLIUM_DRIVER=zink ZINK_DEBUG=sync
+    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/beryl_pvr_icd.aarch64.json
+    # Qt loads GBM locally. Make its symbols visible to the PRIME bridge.
+    export LD_PRELOAD=/opt/hybris/lib/libberyl_kms_gbm.so:libgbm.so.1:libdrm.so.2
+fi
+exec /opt/pulsar/pulsar --standalone --config "${PULSAR_PROFILE:-/var/lib/pulsar/board.toml}" "$@"

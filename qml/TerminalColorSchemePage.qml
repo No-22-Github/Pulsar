@@ -7,7 +7,6 @@ Rectangle {
     id: root
     color: "#121212"
 
-    required property var terminalBackend
 
     ColumnLayout {
         anchors.fill: parent
@@ -43,7 +42,7 @@ Rectangle {
                 }
 
                 Text {
-                    text: "Color Scheme"
+                    text: "终端配色"
                     color: "white"
                     font.bold: true
                     font.pixelSize: 25
@@ -68,7 +67,7 @@ Rectangle {
                 Item { height: 8 }
 
                 Repeater {
-                    model: root.terminalBackend ? root.terminalBackend.colorSchemeList : []
+                    model: board.preferences.schemes
 
                     Rectangle {
                         id: schemeCard
@@ -78,8 +77,8 @@ Rectangle {
                         height: previewCol.implicitHeight + 28
                         radius: 12
 
-                        readonly property bool isActive: modelData === root.terminalBackend.colorScheme
-                        readonly property var colors: root.terminalBackend.colorSchemeColors(modelData)
+                        readonly property bool isActive: modelData === board.display.terminal_scheme
+                        readonly property var colors: board.preferences.colors[modelData]
 
                         color: isActive ? "#1a2a3a" : (schemeTap.pressed ? "#2a2a2a" : "#1e1e1e")
                         border.width: isActive ? 1 : 0
@@ -107,7 +106,7 @@ Rectangle {
 
                                 Text {
                                     visible: schemeCard.isActive
-                                    text: "Active"
+                                    text: "当前"
                                     color: "#4080C0"
                                     font.pixelSize: 12
                                     font.bold: true
@@ -149,7 +148,7 @@ Rectangle {
 
                         TapHandler {
                             id: schemeTap
-                            onTapped: root.terminalBackend.colorScheme = modelData
+                            onTapped: board.edit("display", {terminal_scheme: modelData})
                         }
                     }
                 }

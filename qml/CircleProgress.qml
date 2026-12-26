@@ -7,21 +7,27 @@ Item {
     property string centerText: "0%"
     property string subText: ""
     property color primaryColor: "#00E5FF"
-    property color bgColor: "#333333"
+    required property var appearance
+    readonly property color bgColor: appearance.track
     property color textColor: "white"
     property int strokeWidth: 8
 
     // Qt Quick's software renderer does not draw the multisampled Shape.
     // Preserve the same measurements on framebuffer and software Wayland.
+    readonly property real radius: Math.max(0,(Math.min(width,height)-strokeWidth)/2)
     readonly property bool raster: GraphicsInfo.api === GraphicsInfo.Software
     Canvas {
         id: ring
         visible: root.raster
         anchors.fill: parent
         onVisibleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
         Connections {
             target: root
+            function onStrokeWidthChanged() { if (ring.visible) ring.requestPaint() }
             function onValueChanged() { if (ring.visible) ring.requestPaint() }
+            function onBgColorChanged() { if (ring.visible) ring.requestPaint() }
             function onPrimaryColorChanged() { if (ring.visible) ring.requestPaint() }
         }
         onPaint: {
@@ -29,7 +35,8 @@ Item {
             c.reset()
             c.lineWidth = root.strokeWidth
             c.lineCap = "round"
-            const r = (width - root.strokeWidth) / 2
+            const r = root.radius
+            if (!r) return
             c.beginPath()
             c.arc(width / 2, height / 2, r, 0, Math.PI * 2)
             c.strokeStyle = root.bgColor
@@ -58,7 +65,7 @@ Item {
             
             PathAngleArc {
                 centerX: root.width / 2; centerY: root.height / 2
-                radiusX: (root.width - root.strokeWidth) / 2
+                radiusX: root.radius
                 radiusY: (root.height - root.strokeWidth) / 2
                 startAngle: 0
                 sweepAngle: 360
@@ -74,7 +81,7 @@ Item {
 
             PathAngleArc {
                 centerX: root.width / 2; centerY: root.height / 2
-                radiusX: (root.width - root.strokeWidth) / 2
+                radiusX: root.radius
                 radiusY: (root.height - root.strokeWidth) / 2
                 startAngle: -90 // 从12点钟方向开始
                 sweepAngle: 360 * root.value
@@ -85,20 +92,34 @@ Item {
     // 中心文字
     Column {
         anchors.centerIn: parent
-        spacing: 4
+        spacing: Math.min(4,root.height*.025)
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
+            width: root.width * .74
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            font.family: root.appearance.fontFamily
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 6
             text: root.centerText
             color: root.textColor
-            font.pixelSize: root.height * 0.2
+            font.pixelSize: Math.max(6,root.height * Math.min(root.subText ? .24 : .28,.2*root.appearance.fontScale))
             font.bold: true
         }
         Text {
             visible: root.subText !== ""
             anchors.horizontalCenter: parent.horizontalCenter
+            width: root.width * .74
+            textFormat: Text.PlainText
+            horizontalAlignment: Text.AlignHCenter
+            elide: Text.ElideRight
+            font.family: root.appearance.fontFamily
+            fontSizeMode: Text.HorizontalFit
+            minimumPixelSize: 6
             text: root.subText
-            color: "#aaaaaa"
-            font.pixelSize: root.height * 0.1
+            color: root.appearance.muted
+            font.pixelSize: Math.max(6,root.height * Math.min(.125,.1*root.appearance.fontScale))
         }
     }
 }

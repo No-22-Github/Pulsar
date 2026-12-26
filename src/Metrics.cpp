@@ -10,8 +10,10 @@
 #include <net/if.h>
 #include <net/if_dl.h>
 #else
+#include "DeviceHealth.h"
 #include <linux/if_link.h>
 #include <netpacket/packet.h>
+#include <net/if.h>
 #endif
 
 QVariantMap Metrics::sample() {
@@ -24,9 +26,9 @@ QVariantMap Metrics::sample() {
     auto core = [&](int i, quint64 sum, quint64 free) {
         auto previous = last.value(i);
         last[i] = {sum, free};
-        return previous.first && sum > previous.first
-                   ? 1. - double(free - previous.second) / (sum - previous.first)
-                   : 0.;
+        if (!previous.first || sum <= previous.first || free < previous.second)
+            return 0.;
+        return qBound(0., 1. - double(free - previous.second) / (sum - previous.first), 1.);
     };
     quint64 sum = 0, freeTicks = 0, received = 0, sent = 0;
 #ifdef Q_OS_MACOS
@@ -108,15 +110,17 @@ QVariantMap Metrics::sample() {
         out["memory"] = 100 * (1 - mem["MemAvailable:"] / mem["MemTotal:"]);
     out["memoryNote"] =
         capacity((mem["MemTotal:"] - mem["MemAvailable:"]) * 1024, mem["MemTotal:"] * 1024);
-    out["batteryNote"] = QString::fromUtf8(read("/sys/class/power_supply/battery/status"));
-    auto battery = read("/sys/class/power_supply/battery/capacity");
-    if (!battery.isEmpty())
-        out["battery"] = battery.toInt();
+    for (const auto key : {"MemAvailable", "MemTotal", "Cached", "SwapTotal", "SwapFree"}) {
+        const auto field = QByteArray(key) + ":";
+        if (mem.contains(field)) out[key] = mem[field] / 1024.; // MiB
+    }
+    out.insert(DeviceHealth::sample());
 #endif
     if (total && sum > total && freeTicks >= idle)
         out["cpu"] = qBound(0., 100 * (1. - double(freeTicks - idle) / (sum - total)), 100.);
     total = sum;
     idle = freeTicks;
+    QStringList interfaces;
     ifaddrs *list = nullptr;
     if (!getifaddrs(&list)) {
         for (auto p = list; p; p = p->ifa_next) {
@@ -132,10 +136,19 @@ QVariantMap Metrics::sample() {
             if (p->ifa_addr->sa_family != AF_PACKET)
                 continue;
             auto s = static_cast<rtnl_link_stats *>(p->ifa_data);
-            received += s->rx_bytes;
-            sent += s->tx_bytes;
+            const auto path = "/sys/class/net/" + QString::fromLocal8Bit(p->ifa_name) + "/statistics/";
+            bool ok = false;
+            const auto down = read(path + "rx_bytes").toULongLong(&ok);
+            received += ok ? down : s->rx_bytes;
+            const auto up = read(path + "tx_bytes").toULongLong(&ok);
+            sent += ok ? up : s->tx_bytes;
 #endif
+            if ((p->ifa_flags & IFF_UP) && (p->ifa_flags & IFF_RUNNING))
+                interfaces << QString::fromLocal8Bit(p->ifa_name);
         }
+        out["interfaces"] = interfaces;
+        out["rxBytes"] = received;
+        out["txBytes"] = sent;
         freeifaddrs(list);
         if (elapsed.isValid() && elapsed.elapsed() > 0) {
             auto dt = elapsed.elapsed() * 1.024;
@@ -151,8 +164,15 @@ QVariantMap Metrics::sample() {
     if (disk.bytesTotal() > 0)
         out["disk"] = 100. * (1. - double(disk.bytesAvailable()) / disk.bytesTotal());
     out["diskNote"] = capacity(disk.bytesTotal() - disk.bytesAvailable(), disk.bytesTotal());
-    double load = 0;
-    if (getloadavg(&load, 1) == 1)
-        out["load"] = load;
+    double load[3] = {};
+    if (getloadavg(load, 3) == 3) {
+        out["load"] = load[0];
+        out["load5"] = load[1];
+        out["load15"] = load[2];
+    }
+    if (disk.bytesTotal() > 0) {
+        out["diskFree"] = disk.bytesAvailable();
+        out["diskFs"] = QString::fromLatin1(disk.fileSystemType());
+    }
     return out;
 }

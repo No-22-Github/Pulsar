@@ -1,87 +1,13 @@
 <!doctype html>
 <html lang="zh-CN">
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Pulsar · 看板设置</title>
-<style>
-*{box-sizing:border-box}body{margin:0 auto;max-width:1024px;padding:4vw;color:#eee;background:#121212;font:15px/1.55 system-ui}
-header,section,form{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:22px}
-h1{font-size:23px;margin:0}h2{font-size:16px;margin:0 0 14px}small,output,label{color:#aaa}
-article{padding:20px;background:#1e1e1e;border-radius:12px;margin-bottom:16px}
-input,select,button,textarea{font:inherit;color:white;border:1px solid #414141;background:#161616;border-radius:7px;padding:8px 12px;min-width:0}
-input{max-width:100%}label{display:flex;flex-direction:column;gap:5px;flex:1;min-width:126px}form{align-items:end}
-button{cursor:pointer;background:#303030}button:hover{border-color:#aaa}button.primary{background:#eee;color:#111}
-textarea{display:block;width:100%;height:40vh;font:14px/1.6 monospace;resize:vertical;margin:12px 0}
-#values{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:12px}
-#values div{background:#1e1e1e;padding:14px;border-radius:12px;overflow-wrap:anywhere}strong{display:block;font-size:20px}
-output{display:block;white-space:pre-wrap;color:#fac17d}#save{margin-left:auto}
-</style>
-<header><h1>Pulsar</h1><small>本地看板设置</small></header>
-<section id="values"></section><p></p>
-<article>
-<h2>添加 JSON 数据源和卡片</h2>
-<form id="create">
-<label style="flex:2">接口地址<input id="url" type="url" required placeholder="https://example.com/api"></label>
-<label>字段路径<input id="field" required placeholder="data.0.value"></label>
-<label>标题<input id="title" required placeholder="队列长度"></label>
-<label>秒数<input id="rate" type="number" min="1" max="86400" required value="30"></label>
-<label>页面<input id="page" type="number" min="1" max="12" required value="1"></label>
-<button>加入草稿</button>
-</form>
-</article>
-<article>
-<h2>配置文件</h2>
-<small>修改原始 TOML 后保存，客户端将校验并重新加载。设备后端和触摸路径重启后生效。</small>
-<textarea id="config" spellcheck="false" aria-label="TOML"></textarea>
-<section><button id="load">重新读取</button><button id="copy">导出 TOML</button><button id="save" class="primary">保存并应用</button></section>
-<output id="note" aria-live="polite"></output>
-</article>
-<script>
-const el=id=>document.getElementById(id), editor=el('config'), note=el('note')
-const token=location.hash.slice(1) || sessionStorage.getItem('pulsar')
-sessionStorage.setItem('pulsar',token)
-history.replaceState(null,'',location.pathname)
-let baseline=null
-async function sync(mode){
-  try{
-    let saving=mode==='save'
-    if(saving && baseline===null) throw Error('请重新读取配置')
-    const res=await fetch('/api',{method:saving?'POST':'GET',cache:'no-store',
-      headers:{Authorization:'Bearer '+token,...(saving?{'X-Revision':baseline}:{})},
-      body:saving?editor.value:undefined})
-    if(!res.ok) throw Error(res.status===403?'请从应用设置重新打开此页面':await res.text())
-    const data=await res.json()
-    if(mode!=='poll'){
-      editor.value=data.config
-      baseline=data.revision
-      note.textContent=saving?'已应用':''
-    }
-    const panel=el('values')
-    panel.replaceChildren()
-    for(const [id,row] of Object.entries(data.values)){
-      if(id.startsWith('@')||!row)continue
-      const box=document.createElement('div'),value=document.createElement('strong')
-      value.textContent=row.error || row.text || '—'
-      box.append(id,value);panel.append(box)
-    }
-  }catch(e){note.textContent=e.message}
-}
-el('create').onsubmit=e=>{
-  e.preventDefault()
-  const id='api_'+Date.now(), q=key=>JSON.stringify(el(key).value)
-  editor.value+='\n[[source]]\nname = "'+id+'"\nurl = '+q('url')+'\ninterval = '+Number(el('rate').value)+
-    '\n\n[[block]]\nid = "'+id+'"\nsource = "'+id+'"\npath = '+q('field')+'\ntitle = '+q('title')+
-    '\npage = '+Number(el('page').value)+'\n'
-  editor.scrollTop=editor.scrollHeight
-  note.textContent='已加入草稿，点击保存并应用'
-}
-el('load').onclick=()=>sync('load')
-el('save').onclick=()=>sync('save')
-el('copy').onclick=()=>{
-  const a=document.createElement('a')
-  a.download='board.toml';a.href=URL.createObjectURL(new Blob([editor.value]));a.click()
-  setTimeout(()=>URL.revokeObjectURL(a.href),1000)
-}
-sync('load')
-setInterval(()=>{if(!document.hidden)sync('poll')},5000)
-</script></html>
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>Pulsar Studio</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

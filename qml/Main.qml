@@ -4,24 +4,91 @@ import QtQuick.Controls.impl
 import QtQuick.Layouts
 import MyDesktop.Backend 1.0
 
-Window {
-    id: window
-    width: 360
-    height: 720
+ApplicationWindow {
+    id: shell
+    property bool dimmed: false
+    property bool blacked: false
+    readonly property bool panelOn: !linuxMonitor || linuxMonitor.isScreenOn
+    property int phase: 0
+    readonly property var offsets: [[0,0],[1,0],[1,1],[0,1],[-1,1],[-1,0],[-1,-1],[0,-1],[1,-1]]
+    Timer {
+        interval: board.display.shift_interval * 1000
+        running: board.display.oled_shift && shell.visible && shell.panelOn && !shell.blacked
+        repeat: true
+        onTriggered: if (!shell.editing && !shell.drawerVisible) shell.phase = (shell.phase+1)%shell.offsets.length
+    }
+    Rectangle {
+        parent: Overlay.overlay
+        anchors.fill: parent
+        z: 100000
+        readonly property bool blank: shell.blacked || (oledBlackout && !shell.panelOn)
+        visible: shell.dimmed || blank
+        color: "black"
+        opacity: blank ? 1 : board.display.dim_percent / 100
+    }
+    width: 448
+    height: Math.min(850, Screen.desktopAvailableHeight-70)
     visible: true
-    title: "Dashboard"
-    color: "#121212"
+    title: "Pulsar"
+    visibility: kiosk || board.display.fullscreen ? Window.FullScreen : Window.Windowed
+    // The terminal uses the phone's natural portrait orientation. Never rewrite the board.
+    readonly property bool inTerminal: !!stackView.currentItem?.terminalBackend
+    readonly property int viewAngle: inTerminal && board.display.terminal_portrait && height > width
+                                     ? (board.display.angle === 180 ? 180 : 0) : board.display.angle
+    readonly property bool quarter: viewAngle % 180 !== 0
+    readonly property real zoom: Math.min(board.display.scale, (quarter?height:width)/320, (quarter?width:height)/265)
+    readonly property real cameraEdge: board.display.cutout_inset > 0 ?
+        board.display.cutout_inset + (board.display.oled_shift ? board.display.shift_pixels : 0) : 0
+    readonly property real outerEdge: stackView.currentItem === dashboard ? 0 : cameraEdge
+    readonly property int depth: stackView.currentItem?.depth ?? stackView.depth
+    readonly property bool drawerVisible: drawer.opened
+    readonly property bool editing: stackView.currentItem?.editing ?? false
+    readonly property int page: stackView.currentItem?.page ?? 1
+    readonly property real ambientPhase: dashboard.ambientPhase
+    readonly property int studioBattery: dashboard.hasBattery ? dashboard.batteryPercent : -1
+    readonly property bool studioPowered: dashboard.powered
+    readonly property bool studioPaused: dashboard.paused
+    readonly property int visiblePage: dashboard.visiblePage
+    function configureBoards() {
+        stackView.pop(null, StackView.Immediate)
+        dashboard.settings()
+    }
+    Shortcut { sequence: "Ctrl+,"; enabled: shell.depth === 1; onActivated: stackView.push(settingsPage) }
+    Shortcut { sequence: "Ctrl+T"; enabled: shell.depth === 1 && board.terminal; onActivated: shell.openTerminal() }
+    color:board.display.background
+    MacMonitor { id: portable }
+    readonly property var backend: linuxMonitor || portable
+    function openTerminal() {
+        if (board.terminal) stackView.push("qrc:/MyDesktop/Backend/qml/TerminalPage.qml", {terminalBackend:board.shell()})
+    }
+    Panel {
+        id: dashboard
+        deviceZoom: shell.zoom
+        batteryPercent: backend.batPercent
+        batteryState: backend.batState
+        externalPower: backend.batDetails["External power"]
+        canCycle: shell.visible && shell.panelOn && !shell.blacked && !shell.dimmed && !drawer.visible && !batPopup.visible && !powerDialog.visible && stackView.currentItem === dashboard && !stackView.busy
+        onTerminalRequested: shell.openTerminal()
+        onMenuRequested: drawer.open()
+        onSettingsRequested: stackView.push(settingsPage)
+        onStatsRequested: field => {
+            const dialogs = {cpu:cpuDetailsPopup, memory:memDetailsPopup, disk:diskPopup,
+                             battery:batPopup, rx:netPopup, tx:netPopup}
+            dialogs[field]?.open()
+        }
+    }
+    Dialog {
+        id: powerDialog
+        property string action
+        title: action==="reboot"?"Reboot device?":"Shut down device?"
+        anchors.centerIn:parent
+        modal:true
+        standardButtons: Dialog.Cancel | Dialog.Ok
+        onAccepted: backend.systemCmd(action)
+    }
 
     property bool historyExpanded: true
     property string screenshotToastMessage: ""
-
-    SystemMonitor {
-        id: backend
-    }
-
-    TerminalBackend {
-        id: terminalSession
-    }
 
     // Eagerly load each plugin's service.qml (if declared) so its exports
     // are available before any other plugin's Page.qml is opened. Loaders
@@ -127,7 +194,7 @@ Window {
         screenshotToastMessage = ""
 
         Qt.callLater(function() {
-            var accepted = window.contentItem.grabToImage(function(result) {
+            var accepted = shell.contentItem.grabToImage(function(result) {
                 if (result && result.saveToFile(path))
                     showScreenshotToast("Screenshot saved")
                 else
@@ -141,13 +208,14 @@ Window {
 
     Connections {
         target: backend
+        ignoreUnknownSignals:true
 
         function onScreenshotRequested() {
-            window.captureScreenshot()
+            shell.captureScreenshot()
         }
 
         function onPluginToastRequested(message) {
-            window.showScreenshotToast(message)
+            shell.showScreenshotToast(message)
         }
 
         function onPluginPageRequested(url, props) {
@@ -161,6 +229,22 @@ Window {
 
     // ================= POPUPS =================
 
+    // A Popup belongs to the physical overlay. Rotate its layout around its center,
+    // keeping dimming, clipping and the outside-tap area in window coordinates.
+    component RotatedBody: Item {
+        id: host
+        default property alias childrenOfLayout: layout.data
+        property alias spacing: layout.spacing
+        data: [
+            ColumnLayout {
+                id: layout
+                anchors.centerIn: host
+                width: shell.quarter ? host.height : host.width
+                height: shell.quarter ? host.width : host.height
+                rotation: shell.viewAngle
+            }
+        ]
+    }
     Popup {
         id: cpuDetailsPopup
         parent: Overlay.overlay
@@ -183,20 +267,20 @@ Window {
         }
 
         background: Rectangle {
-            color: "#1e1e1e"
+            color: board.display.surface
             radius: 15
             border.color: "#333333"
             border.width: 1
         }
 
-        contentItem: ColumnLayout {
+        contentItem: RotatedBody {
             spacing: 20
             // 顶部留白，替代原来的 Layout.topMargin，布局更稳定
             Item { height: 10; Layout.fillWidth: true } 
 
             Text {
                 text: "CPU Core Details"
-                color: "white"
+                color: board.display.foreground
                 font.pixelSize: 20
                 font.bold: true
                 Layout.alignment: Qt.AlignHCenter
@@ -227,7 +311,7 @@ Window {
                         Item { Layout.fillWidth: true } // 弹簧占位
                         Text { 
                             text: (modelData * 100).toFixed(1) + "%"
-                            color: "white"
+                            color: board.display.foreground
                             font.family: "Monospace"
                         }
                     }
@@ -274,19 +358,19 @@ Window {
         }
 
         background: Rectangle {
-            color: "#1e1e1e"
+            color: board.display.surface
             radius: 15
             border.color: "#333333"
             border.width: 1
         }
 
-        contentItem: ColumnLayout {
+        contentItem: RotatedBody {
             spacing: 20
             Item { height: 10; Layout.fillWidth: true }
 
             Text { 
                 text: "Storage Partitions"
-                color: "white" 
+                color: board.display.foreground
                 font.pixelSize: 20 
                 font.bold: true 
                 Layout.alignment: Qt.AlignHCenter 
@@ -298,6 +382,7 @@ Window {
                 Layout.fillHeight: true
                 Layout.leftMargin: 15
                 Layout.rightMargin: 15
+                id: partitionsView
                 model: backend.diskPartitions
                 spacing: 10
                 clip: true // 防止溢出绘制到圆角外部
@@ -320,7 +405,7 @@ Window {
                             
                             Text { 
                                 text: modelData.mount
-                                color: "white"
+                                color: board.display.foreground
                                 font.bold: true
                                 font.pixelSize: 16
                                 // 尽量完整展示挂载点，优先留更多宽度且使用中间省略
@@ -344,7 +429,7 @@ Window {
                                 text: modelData.device
                                 color: "#666666"
                                 font.pixelSize: 10
-                                Layout.maximumWidth: parent.width * 0.8 // 放宽一点避免过度截断
+                                Layout.maximumWidth: Math.max(0, partitionsView.width - 24) * 0.8
                                 elide: Text.ElideMiddle // 设备名如果太长，中间省略
                             }
                             Text { 
@@ -381,7 +466,7 @@ Window {
         x: Math.round((parent.width - width) / 2)
         y: Math.round((parent.height - height) / 2)
         width: parent.width * 0.85
-        height: parent.height * 0.5
+        height: parent.height * (shell.quarter ? .57 : .5)
         modal: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
@@ -397,20 +482,20 @@ Window {
         }
 
         background: Rectangle {
-            color: "#1e1e1e"
+            color: board.display.surface
             radius: 15
             border.color: "#333333"
             border.width: 1
         }
 
-        contentItem: ColumnLayout {
+        contentItem: RotatedBody {
             id: memContent
             spacing: 20
             Item { height: 10; Layout.fillWidth: true }
 
             Text {
                 text: "Memory Details"
-                color: "white"
+                color: board.display.foreground
                 font.pixelSize: 20
                 font.bold: true
                 Layout.alignment: Qt.AlignHCenter
@@ -432,8 +517,8 @@ Window {
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "RAM"; color: "white"; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
-                        Text { text: fmtMem(backend.memDetails.used) + " / " + fmtMem(backend.memDetails.total); color: "#888"; font.pixelSize: 13 }
+                        Text { text: "RAM"; color: board.display.foreground; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
+                        Text { text: fmtMem(backend.memDetails.used) + " / " + fmtMem(backend.memDetails.total); color: board.display.muted; font.pixelSize: 13 }
                     }
 
                     Rectangle {
@@ -455,7 +540,7 @@ Window {
                             x: parent.width * (segFrac(backend.memDetails.used) + segFrac(backend.memDetails.buffCache))
                             width: parent.width * segFrac(backend.memDetails.free)
                             height: parent.height
-                            color: "#888"
+                            color: board.display.muted
                         }
                     }
 
@@ -469,7 +554,7 @@ Window {
                                 Rectangle { width: 10; height: 10; radius: 5; color: "#FF9800"; Layout.alignment: Qt.AlignVCenter }
                                 Text { text: "Used"; color: "#888888"; font.pixelSize: 12; Layout.alignment: Qt.AlignVCenter }
                             }
-                            Text { text: fmtMem(backend.memDetails.used); color: "white"; font.pixelSize: 14; font.bold: true; Layout.alignment: Qt.AlignHCenter }
+                            Text { text: fmtMem(backend.memDetails.used); color: board.display.foreground; font.pixelSize: 14; font.bold: true; Layout.alignment: Qt.AlignHCenter }
                         }
                         Item { Layout.fillWidth: true }
                         ColumnLayout {
@@ -480,7 +565,7 @@ Window {
                                 Rectangle { width: 10; height: 10; radius: 5; color: "#2196F3"; Layout.alignment: Qt.AlignVCenter }
                                 Text { text: "Buff/Cache"; color: "#888888"; font.pixelSize: 12; Layout.alignment: Qt.AlignVCenter }
                             }
-                            Text { text: fmtMem(backend.memDetails.buffCache); color: "white"; font.pixelSize: 14; font.bold: true; Layout.alignment: Qt.AlignHCenter }
+                            Text { text: fmtMem(backend.memDetails.buffCache); color: board.display.foreground; font.pixelSize: 14; font.bold: true; Layout.alignment: Qt.AlignHCenter }
                         }
                         Item { Layout.fillWidth: true }
                         ColumnLayout {
@@ -491,7 +576,7 @@ Window {
                                 Rectangle { width: 10; height: 10; radius: 5; color: "#888888"; Layout.alignment: Qt.AlignVCenter }
                                 Text { text: "Free"; color: "#888888"; font.pixelSize: 12; Layout.alignment: Qt.AlignVCenter }
                             }
-                            Text { text: fmtMem(backend.memDetails.free); color: "white"; font.pixelSize: 14; font.bold: true; Layout.alignment: Qt.AlignHCenter }
+                            Text { text: fmtMem(backend.memDetails.free); color: board.display.foreground; font.pixelSize: 14; font.bold: true; Layout.alignment: Qt.AlignHCenter }
                         }
                     }
 
@@ -500,21 +585,21 @@ Window {
                     RowLayout {
                         Layout.fillWidth: true
                         Text { text: "Shared"; color: "#888888"; font.pixelSize: 14; Layout.fillWidth: true }
-                        Text { text: fmtMem(backend.memDetails.shared); color: "white"; font.pixelSize: 14; font.bold: true }
+                        Text { text: fmtMem(backend.memDetails.shared); color: board.display.foreground; font.pixelSize: 14; font.bold: true }
                     }
 
                     RowLayout {
                         Layout.fillWidth: true
                         Text { text: "Available"; color: "#888888"; font.pixelSize: 14; Layout.fillWidth: true }
-                        Text { text: fmtMem(backend.memDetails.available); color: "white"; font.pixelSize: 14; font.bold: true }
+                        Text { text: fmtMem(backend.memDetails.available); color: board.display.foreground; font.pixelSize: 14; font.bold: true }
                     }
 
                     Item { height: 8; Layout.fillWidth: true }
 
                     RowLayout {
                         Layout.fillWidth: true
-                        Text { text: "SWAP"; color: "white"; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
-                        Text { text: fmtMem((Number(backend.memDetails.swapTotal) || 0) - (Number(backend.memDetails.swapFree) || 0)) + " / " + fmtMem(backend.memDetails.swapTotal); color: "#888"; font.pixelSize: 13 }
+                        Text { text: "SWAP"; color: board.display.foreground; font.pixelSize: 15; font.bold: true; Layout.fillWidth: true }
+                        Text { text: fmtMem((Number(backend.memDetails.swapTotal) || 0) - (Number(backend.memDetails.swapFree) || 0)) + " / " + fmtMem(backend.memDetails.swapTotal); color: board.display.muted; font.pixelSize: 13 }
                     }
 
                     Rectangle {
@@ -530,7 +615,7 @@ Window {
                             x: (backend.memDetails.swapTotal > 0) ? parent.width * swapFrac() : 0
                             width: (backend.memDetails.swapTotal > 0) ? parent.width * (1 - swapFrac()) : 0
                             height: parent.height
-                            color: "#888"
+                            color: board.display.muted
                         }
                     }
 
@@ -538,7 +623,7 @@ Window {
                         Layout.fillWidth: true
                         Rectangle { width: 10; height: 10; radius: 5; color: "#E91E63"; Layout.alignment: Qt.AlignVCenter }
                         Text { text: "Swap"; color: "#888888"; font.pixelSize: 14; Layout.fillWidth: true; Layout.leftMargin: 8 }
-                        Text { text: fmtMem((Number(backend.memDetails.swapTotal) || 0) - (Number(backend.memDetails.swapFree) || 0)) + " / " + fmtMem(backend.memDetails.swapTotal); color: "white"; font.pixelSize: 14; font.bold: true }
+                        Text { text: fmtMem((Number(backend.memDetails.swapTotal) || 0) - (Number(backend.memDetails.swapFree) || 0)) + " / " + fmtMem(backend.memDetails.swapTotal); color: board.display.foreground; font.pixelSize: 14; font.bold: true }
                     }
                 }
             }
@@ -554,7 +639,7 @@ Window {
         x: Math.round((parent.width - width) / 2)
         y: Math.round((parent.height - height) / 2)
         width: parent.width * 0.85
-        height: parent.height * 0.5
+        height: parent.height * (shell.quarter ? .57 : .5)
         modal: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         
@@ -569,19 +654,19 @@ Window {
         }
 
         background: Rectangle {
-            color: "#1e1e1e"
+            color: board.display.surface
             radius: 15
             border.color: "#333333"
             border.width: 1
         }
 
-        contentItem: ColumnLayout {
+        contentItem: RotatedBody {
             spacing: 20
             Item { height: 10; Layout.fillWidth: true }
 
             Text { 
                 text: "Battery Status"
-                color: "white" 
+                color: board.display.foreground
                 font.pixelSize: 20 
                 font.bold: true 
                 Layout.alignment: Qt.AlignHCenter 
@@ -617,7 +702,7 @@ Window {
                     // Value (右侧，白色，高亮)
                     Text { 
                         text: backend.batDetails[modelData]
-                        color: "white"
+                        color: board.display.foreground
                         font.pixelSize: 14
                         font.bold: true
                         Layout.fillWidth: true
@@ -646,19 +731,19 @@ Window {
         exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: 200 } }
 
         background: Rectangle {
-            color: "#1e1e1e"
+            color: board.display.surface
             radius: 15
             border.color: "#333333"
             border.width: 1
         }
 
-        contentItem: ColumnLayout {
+        contentItem: RotatedBody {
             spacing: 15
             Item { height: 10; Layout.fillWidth: true }
 
             Text { 
                 text: "Network Interfaces"
-                color: "white"
+                color: board.display.foreground
                 font.pixelSize: 20
                 font.bold: true
                 Layout.alignment: Qt.AlignHCenter 
@@ -701,7 +786,7 @@ Window {
                                 Text { 
                                     text: modelData.state
                                     anchors.centerIn: parent
-                                    color: "white"
+                                    color: board.display.foreground
                                     font.pixelSize: 10
                                     font.bold: true
                                 }
@@ -712,7 +797,7 @@ Window {
                         Text {
                             visible: modelData.mac !== ""
                             text: "MAC: " + modelData.mac
-                            color: "#888"
+                            color: board.display.muted
                             font.family: "Monospace"
                             font.pixelSize: 12
                         }
@@ -755,212 +840,275 @@ Window {
     // ================= 页面导航 (StackView) =================
     StackView {
         id: stackView
-        anchors.fill: parent
-        initialItem: homePage
+        anchors.horizontalCenterOffset: board.display.oled_shift ? shell.offsets[shell.phase][0] * board.display.shift_pixels : 0
+        anchors.verticalCenterOffset: shell.outerEdge / 2 + (board.display.oled_shift ? shell.offsets[shell.phase][1] * board.display.shift_pixels : 0)
+        anchors.centerIn: parent
+        width: (shell.quarter?shell.height-shell.outerEdge:shell.width)/shell.zoom
+        height: (shell.quarter?shell.width:shell.height-shell.outerEdge)/shell.zoom
+        scale: shell.zoom
+        rotation: shell.viewAngle
+        initialItem: dashboard
         focus: true
         z: 0
         
         // 自定义页面切换动画 (推入/推出)
         pushEnter: Transition {
-            PropertyAnimation { property: "x"; from: window.width; to: 0; duration: 250; easing.type: Easing.OutCubic }
+            PropertyAnimation { property: "x"; from: shell.width; to: 0; duration: 250; easing.type: Easing.OutCubic }
         }
         pushExit: Transition {
-            PropertyAnimation { property: "x"; from: 0; to: -window.width * 0.3; duration: 250; easing.type: Easing.OutCubic }
+            PropertyAnimation { property: "x"; from: 0; to: -shell.width * 0.3; duration: 250; easing.type: Easing.OutCubic }
         }
         popEnter: Transition {
-            PropertyAnimation { property: "x"; from: -window.width * 0.3; to: 0; duration: 250; easing.type: Easing.OutCubic }
+            PropertyAnimation { property: "x"; from: -shell.width * 0.3; to: 0; duration: 250; easing.type: Easing.OutCubic }
         }
         popExit: Transition {
-            PropertyAnimation { property: "x"; from: 0; to: window.width; duration: 250; easing.type: Easing.OutCubic }
+            PropertyAnimation { property: "x"; from: 0; to: shell.width; duration: 250; easing.type: Easing.OutCubic }
         }
     }
 
     Drawer {
         id: drawer
-        width: window.width * 0.65 // 稍微加宽一点，让大图标看起来更舒服
-        height: window.height
-        z: position > 0 ? 999 : 1      
-        edge: Qt.LeftEdge 
-        interactive: stackView.depth === 1 
-        dragMargin: window.width * 0.2
+        // Drawer lives in the physical window overlay, outside the rotated StackView.
+        readonly property int angle: board.display.angle
+        readonly property bool sideways: angle % 180 !== 0
+        readonly property real extent: Math.min(sideways ? 320 : 380, (sideways ? shell.height : shell.width) * .72)
+        width: sideways ? shell.width : extent
+        height: sideways ? extent : shell.height
+        z: position > 0 ? 999 : 1
+        edge: [Qt.LeftEdge, Qt.TopEdge, Qt.RightEdge, Qt.BottomEdge][angle / 90]
+        interactive: shell.depth === 1 && !dashboard.editing
+        dragMargin: Math.min(32,shell.width * 0.08)
 
-        background: Rectangle {
-            color: "#121212" // 整体背景加深
-            layer.enabled: true
-            // 右侧分割线/阴影
-            Rectangle {
-                anchors.right: parent.right
-                width: 1; height: parent.height
-                color: "#333"
-            }
-        }
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 0
-
-            // ==========================================
-            // 1. 顶部 Logo 区域 (占据 45% 高度)
-            // ==========================================
-            Rectangle {
-                Layout.fillWidth: true
-                Layout.preferredHeight: parent.height * 0.45
-                
-                // 渐变背景，提升质感
-                gradient: Gradient {
-                    GradientStop { position: 0.0; color: "#252525" }
-                    GradientStop { position: 1.0; color: "#1a1a1a" }
+        background: Rectangle { color: board.display.background }
+        contentItem: Item {
+            id: drawerSurface
+            clip: true
+            // The drawer itself still owns the swipe-to-close gesture.
+            // Only stretch the inside of the fully opened drawer.
+            // Observe the full surface above the ListView, without taking
+            // the exclusive grab from its rows or the native drawer.
+            Item {
+                anchors.fill: parent
+                z: 1
+                PointHandler {
+                    id: finger
+                    readonly property point delta: Qt.point(point.scenePosition.x - point.scenePressPosition.x,
+                                                             point.scenePosition.y - point.scenePressPosition.y)
+                    readonly property real along: [delta.x, delta.y, -delta.x, -delta.y][drawer.angle / 90]
+                    property bool fromOpen: false
+                    onActiveChanged: fromOpen = active && drawer.opened
                 }
+            }
+            property real stretch: finger.fromOpen && !menuList.dragging && drawer.position >= .999
+                                   ? dashboard.resistance(-Math.max(0, finger.along - 10), drawer.extent * .65) : 0
+            Behavior on stretch {
+                enabled: !finger.active
+                NumberAnimation { duration: 235; easing.type: Easing.OutBack; easing.overshoot: .85 }
+            }
+            ColumnLayout {
+                anchors.centerIn: parent
+                anchors.horizontalCenterOffset: [1,0,-1,0][drawer.angle / 90] * drawerSurface.stretch
+                anchors.verticalCenterOffset: [0,1,0,-1][drawer.angle / 90] * drawerSurface.stretch + (drawer.angle === 90 ? shell.cameraEdge/2 : 0)
+                width: drawer.extent - (drawer.angle === 90 ? shell.cameraEdge : 0)
+                height: drawer.sideways ? parent.width : parent.height
+                rotation: drawer.angle
+                spacing: 0
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: drawer.sideways ? 70 : parent.height * .45
 
-                ColumnLayout {
-                    anchors.centerIn: parent
-                    spacing: 20
+                    // 渐变背景，提升质感
+                    gradient: Gradient {
+                        GradientStop { position: 0.0; color: "#252525" }
+                        GradientStop { position: 1.0; color: "#1a1a1a" }
+                    }
 
-                    // 大 Logo
-                    Rectangle {
-                        Layout.alignment: Qt.AlignHCenter
-                        width: 96; height: 96
-                        color: "transparent"
-                        
-                        // 外部光晕效果 (可选)
-                        Rectangle {
-                            anchors.centerIn: parent
-                            width: 80; height: 80
-                            radius: 40
-                            color: "#ffffff"
-                            opacity: 0.05
-                        }
-
+                    Row {
+                        visible: drawer.sideways
+                        anchors.verticalCenter: parent.verticalCenter
+                        x: 28
+                        spacing: 14
                         IconImage {
-                            anchors.centerIn: parent
                             source: "qrc:/MyDesktop/Backend/assets/logo.svg"
-                            sourceSize: Qt.size(80, 80) // 放大图标
-                            color: "white"
+                            sourceSize: Qt.size(30,30)
+                            color: board.display.foreground
+                        }
+                        Text {
+                            text: appName
+                            color: board.display.foreground
+                            font.pixelSize: 20
+                            font.bold: true
+                            anchors.verticalCenter: parent.verticalCenter
                         }
                     }
-
-                    // 文字信息
                     ColumnLayout {
-                        spacing: 5
-                        Text {
-                            text: "Orbital"
-                            color: "white"
-                            font.bold: true
-                            font.pixelSize: 22
-                            font.letterSpacing: 2
-                            Layout.alignment: Qt.AlignHCenter
-                        }
-                    }
-                }
-            }
-
-            // 分割线
-            Rectangle { Layout.fillWidth: true; height: 1; color: "#333" }
-
-            // ==========================================
-            // 2. 底部功能按键区域 (剩余空间)
-            // ==========================================
-            ListView {
-                id: menuList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                interactive: false // 禁止滚动，固定布局
-                
-                // 顶部留白
-                header: Item { height: 20 }
-
-                model: ListModel {
-                    // Settings
-                    ListElement { 
-                        name: "Settings"; 
-                        icon: "settings.svg"; 
-                        action: "settings"; 
-                        itemColor: "white" 
-                    }
-                    ListElement {
-                        name: "Terminal";
-                        icon: "terminal.svg";
-                        action: "terminal";
-                        itemColor: "#81A1C1"
-                    }
-                    // Reset Desktop (Exit 42)
-                    ListElement { 
-                        name: "Reset Desktop"; 
-                        icon: "refresh.svg";
-                        action: "reset"; 
-                        itemColor: "#12E7FF"
-                    }
-                    // Reboot
-                    ListElement { 
-                        name: "Reboot"; 
-                        icon: "restart.svg";
-                        action: "reboot"; 
-                        itemColor: "#FF9800"
-                    }
-                    // Power Off
-                    ListElement { 
-                        name: "Shut Down"; 
-                        icon: "power.svg";
-                        action: "shutdown"; 
-                        itemColor: "#FF5252"
-                    }
-                }
-
-                delegate: Rectangle {
-                    width: parent.width
-                    height: 65
-                    color: tapMenu.pressed ? "#2a2a2a" : "transparent"
-                    Rectangle {
-                        width: 4; height: parent.height
-                        color: model.itemColor
-                        visible: tapMenu.pressed
-                    }
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.leftMargin: 30
-                        anchors.rightMargin: 30
+                        visible: !drawer.sideways
+                        anchors.centerIn: parent
                         spacing: 20
-                        IconImage {
-                            source: "qrc:/MyDesktop/Backend/assets/" + model.icon
-                            sourceSize: Qt.size(24, 24)
-                            color: model.itemColor
-                            Layout.alignment: Qt.AlignVCenter
+
+                        // 大 Logo
+                        Rectangle {
+                            Layout.alignment: Qt.AlignHCenter
+                            width: 96; height: 96
+                            color: "transparent"
+
+                            // 外部光晕效果 (可选)
+                            Rectangle {
+                                anchors.centerIn: parent
+                                width: 80; height: 80
+                                radius: 40
+                                color: "#ffffff"
+                                opacity: 0.05
+                            }
+
+                            IconImage {
+                                anchors.centerIn: parent
+                                source: "qrc:/MyDesktop/Backend/assets/logo.svg"
+                                sourceSize: Qt.size(80, 80) // 放大图标
+                                color: board.display.foreground
+                            }
                         }
-                        Text {
-                            text: model.name
-                            color: model.itemColor
-                            font.pixelSize: 16
-                            font.bold: true
-                            Layout.fillWidth: true
-                            Layout.alignment: Qt.AlignVCenter
+
+                        // 文字信息
+                        ColumnLayout {
+                            spacing: 5
+                            Text {
+                                text: appName
+                                color: board.display.foreground
+                                font.bold: true
+                                font.pixelSize: 22
+                                font.letterSpacing: 2
+                                Layout.alignment: Qt.AlignHCenter
+                            }
                         }
                     }
-                    TapHandler {
-                        id: tapMenu
-                        gesturePolicy: TapHandler.ReleaseWithinBounds
-                        onTapped: {
-                        // 稍微延迟关闭，让用户看到点击动画
-                        drawer.close()
-                        
-                        if (model.action === "settings") {
-                            stackView.push(settingsPage)
+                }
+
+                // 分割线
+                Rectangle { Layout.fillWidth: true; height: 1; color: "#333" }
+
+                // ==========================================
+                // 2. 底部功能按键区域 (剩余空间)
+                // ==========================================
+                ListView {
+                    id: menuList
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    clip: true
+                    objectName: "drawerList"
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.DragOverBounds
+                    boundsMovement: Flickable.StopAtBounds
+                    // Stop the invisible overshoot flick once the manual spring takes over.
+                    onFlickStarted: if (atYBeginning && verticalVelocity < 0 ||
+                                        atYEnd && verticalVelocity > 0) {
+                        cancelFlick()
+                        returnToBounds()
+                    }
+                    property real pull: dragging ? dashboard.resistance(verticalOvershoot, height) : 0
+                    Behavior on pull {
+                        enabled: !menuList.dragging
+                        NumberAnimation { duration: 235; easing.type: Easing.OutBack; easing.overshoot: .85 }
+                    }
+
+                    // 顶部留白
+                    header: Item { height: drawer.sideways ? 4 : 20 }
+
+                    model: ListModel {
+                        // Settings
+                        ListElement {
+                            name: "Settings";
+                            icon: "settings.svg";
+                            action: "settings";
+                            itemColor: "white"
                         }
-                        else if (model.action === "terminal") {
-                            stackView.push("qrc:/MyDesktop/Backend/qml/TerminalPage.qml", {
-                                "terminalBackend": terminalSession
-                            })
+                        ListElement {
+                            name: "Terminal";
+                            icon: "terminal.svg";
+                            action: "terminal";
+                            itemColor: "#81A1C1"
                         }
-                        else if (model.action === "reset") {
-                            // 触发 Exit 42，配合 run.sh 重启
-                            Qt.exit(42)
+                        ListElement {
+                            name: "Edit widgets"
+                            icon: "list.svg"
+                            action: "boards"
+                            itemColor: "white"
                         }
-                        else if (model.action === "reboot") {
-                            backend.systemCmd("reboot")
+                        // Reset Desktop (Exit 42)
+                        ListElement {
+                            name: "Reset Desktop";
+                            icon: "refresh.svg";
+                            action: "reset";
+                            itemColor: "#12E7FF"
                         }
-                        else if (model.action === "shutdown") {
-                            backend.systemCmd("poweroff")
+                        // Reboot
+                        ListElement {
+                            name: "Reboot";
+                            icon: "restart.svg";
+                            action: "reboot";
+                            itemColor: "#FF9800"
                         }
+                        // Power Off
+                        ListElement {
+                            name: "Shut Down";
+                            icon: "power.svg";
+                            action: "shutdown";
+                            itemColor: "#FF5252"
+                        }
+                    }
+
+                    delegate: Rectangle {
+                        width: parent.width
+                        visible: model.action==="terminal"?board.terminal:
+                                 ["reboot","shutdown"].includes(model.action)?standaloneDevice && !!linuxMonitor:true
+                        height: visible ? Math.min(65,Math.max(46,(menuList.height-(drawer.sideways ? 4 : 20))/6)) : 0
+                        transform: Translate { y: menuList.pull }
+                        color: tapMenu.pressed ? "#2a2a2a" : "transparent"
+                        Rectangle {
+                            width: 4; height: parent.height
+                            color: model.itemColor
+                            visible: tapMenu.pressed
+                        }
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: 30
+                            anchors.rightMargin: 30
+                            spacing: 20
+                            IconImage {
+                                source: "qrc:/MyDesktop/Backend/assets/" + model.icon
+                                sourceSize: Qt.size(24, 24)
+                                color: model.itemColor
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+                            Text {
+                                text: model.name
+                                color: model.itemColor
+                                font.pixelSize: 16
+                                font.bold: true
+                                Layout.fillWidth: true
+                                Layout.alignment: Qt.AlignVCenter
+                            }
+                        }
+                        TapHandler {
+                            id: tapMenu
+                            gesturePolicy: TapHandler.DragThreshold
+                            onTapped: {
+                            // 稍微延迟关闭，让用户看到点击动画
+                            drawer.close()
+
+                            if (model.action === "settings") {
+                                stackView.push(settingsPage)
+                            }
+                            else if (model.action === "terminal") shell.openTerminal()
+                            else if (model.action === "boards") dashboard.editing=true
+                            else if (model.action === "reset") {
+                                if(standaloneDevice) Qt.exit(42)
+                                else { board.reload(); dashboard.navigate(1) }
+                            } else {
+                                powerDialog.action=model.action
+                                powerDialog.open()
+                            }
+                            }
                         }
                     }
                 }
@@ -971,7 +1119,7 @@ Window {
     Rectangle {
         id: screenshotToast
         z: 2000
-        width: Math.min(window.width - 40, screenshotToastText.implicitWidth + 36)
+        width: Math.min(shell.width - 40, screenshotToastText.implicitWidth + 36)
         height: screenshotToastText.implicitHeight + 18
         radius: 10
         color: "#202020"
@@ -988,7 +1136,7 @@ Window {
             anchors.centerIn: parent
             width: screenshotToast.width - 28
             text: screenshotToastMessage
-            color: "white"
+            color: board.display.foreground
             font.pixelSize: 12
             font.bold: true
             horizontalAlignment: Text.AlignHCenter
@@ -1002,419 +1150,14 @@ Window {
         onTriggered: screenshotToastMessage = ""
     }
 
-    // ================= MAIN UI =================
-    Component {
-        id: homePage
-        Item {
-            Rectangle { 
-                anchors.fill: parent
-                color: "#121212"
-                z: -1 // 放在最底层作为背景
-            }
-            ColumnLayout {
-                id: mainCol
-                width: parent.width - 20
-                x: 10
-                y: 20
-                spacing: 15
-
-                Text { text: "Dashboard"; color: "white"; font.bold: true; font.pixelSize: 24; Layout.leftMargin: 5 }
-
-                // --- Row 1: CPU & Memory ---
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 15
-
-                    // CPU Card
-                    Rectangle {
-                        Layout.fillWidth: true; height: 160
-                        color: tapCpu.pressed ? "#2a2a2a" : "#1e1e1e"; radius: 12
-                        
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 15 // 控制圆环与下方核心指示器的间距
-
-                            CircleProgress {
-                                Layout.preferredWidth: 90; Layout.preferredHeight: 90
-                                value: backend.cpuTotal
-                                centerText: (backend.cpuTotal * 100).toFixed(0) + "%"
-                                subText: "CPU"
-                                primaryColor: cpuColor(backend.cpuTotal)
-                                Layout.alignment: Qt.AlignHCenter // 确保圆环自身居中
-                            }
-                            
-                            // 核心指示器
-                            Row {
-                                Layout.alignment: Qt.AlignHCenter // 确保这行小点点居中
-                                spacing: 4
-                                Repeater {
-                                    model: backend.cpuCores
-                                    Rectangle {
-                                        width: 8; height: 8; radius: 2
-                                        color: cpuColor(modelData)
-                                    }
-                                }
-                            }
-                        }
-                        TapHandler { 
-                            id: tapCpu
-                            enabled: !cpuDetailsPopup.visible
-                            onTapped: {
-                                if (!cpuDetailsPopup.visible) {
-                                    cpuDetailsPopup.open()
-                                }
-                            }
-                            // 防止多点触控干扰
-                            acceptedButtons: Qt.LeftButton
-                            // 设置适当的阈值
-                            gesturePolicy: TapHandler.WithinBounds
-                            // 处理取消事件
-                            onCanceled: {
-                            }
-                        }
-                    }
-
-                    // Memory Card
-                    Rectangle {
-                        Layout.fillWidth: true; height: 160; color: tapMem.pressed ? "#2a2a2a" : "#1e1e1e"; radius: 12
-                        
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 15 // 增加圆环与文字间距
-
-                            CircleProgress {
-                                Layout.preferredWidth: 90; Layout.preferredHeight: 90
-                                value: backend.memPercent
-                                centerText: (backend.memPercent * 100).toFixed(0) + "%"
-                                subText: "MEM"
-                                primaryColor: memColor(backend.memPercent)
-                                Layout.alignment: Qt.AlignHCenter
-                            }
-                            
-                            Text {
-                                text: backend.memDetail
-                                color: "#aaa"; font.pixelSize: 12 // 字体稍微调大一点点更清晰
-                                Layout.alignment: Qt.AlignHCenter // 确保文字居中
-                            }
-                        }
-                        TapHandler {
-                            id: tapMem
-                            enabled: !memDetailsPopup.visible
-                            onTapped: {
-                                if (!memDetailsPopup.visible) {
-                                    memDetailsPopup.open()
-                                }
-                            }
-                            acceptedButtons: Qt.LeftButton
-                            gesturePolicy: TapHandler.WithinBounds
-                            onCanceled: {
-                            }
-                        }
-                    }
-                }
-
-                // --- Row 2: Disk & Battery ---
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 15
-
-                    // Disk Card (Root)
-                    Rectangle {
-                        Layout.fillWidth: true; height: 160
-                        color: tapDisk.pressed ? "#2a2a2a" : "#1e1e1e"; radius: 12
-                        
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 15 // 增加圆环与文字间距
-
-                            CircleProgress {
-                                Layout.preferredWidth: 90; Layout.preferredHeight: 90
-                                value: backend.diskPercent
-                                centerText: (backend.diskPercent * 100).toFixed(0) + "%"
-                                subText: "DISK (/)"
-                                primaryColor: diskColor(backend.diskPercent)
-                                Layout.alignment: Qt.AlignHCenter
-                            }
-                            
-                            Text { 
-                                text: backend.diskRootUsage
-                                color: "#aaa"; font.pixelSize: 12 
-                                Layout.alignment: Qt.AlignHCenter // 确保文字居中
-                            }
-                        }
-                        TapHandler { 
-                            id: tapDisk
-                            enabled: !diskPopup.visible
-                            onTapped: {
-                                if (!diskPopup.visible) {
-                                    diskPopup.open()
-                                }
-                            }
-                            // 防止多点触控干扰
-                            acceptedButtons: Qt.LeftButton
-                            // 设置适当的阈值
-                            gesturePolicy: TapHandler.WithinBounds
-                            // 处理取消事件
-                            onCanceled: {
-                                // 清理状态
-                            }
-                        }
-                    }
-
-                    // Battery Card
-                    Rectangle {
-                        Layout.fillWidth: true; height: 160
-                        color: tapBat.pressed ? "#2a2a2a" : "#1e1e1e"; radius: 12
-                        
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            spacing: 15 // 增加圆环与文字间距
-
-                            CircleProgress {
-                                Layout.preferredWidth: 90; Layout.preferredHeight: 90
-                                value: backend.batPercent / 100.0
-                                centerText: backend.batPercent + "%"
-                                subText: "BATTERY"
-                                primaryColor: batteryColor(backend.batPercent, backend.batState)
-                                Layout.alignment: Qt.AlignHCenter
-                            }
-                            
-                            Text { 
-                                text: backend.batState
-                                color: "#aaa"; font.pixelSize: 12 
-                                Layout.alignment: Qt.AlignHCenter // 确保文字居中
-                            }
-                        }
-                        TapHandler { 
-                            id: tapBat
-                            enabled: !batPopup.visible
-                            onTapped: {
-                                if (!batPopup.visible) {
-                                    batPopup.open()
-                                }
-                            }
-                            // 防止多点触控干扰
-                            acceptedButtons: Qt.LeftButton
-                            // 设置适当的阈值
-                            gesturePolicy: TapHandler.WithinBounds
-                            // 处理取消事件
-                            onCanceled: {
-                                // 清理状态
-                            }
-                        }
-                    }
-                }
-
-                // --- Row 2.5: Real-time Network Status ---
-                Rectangle {
-                    Layout.fillWidth: true
-                    height: 80
-                    color: netTap.pressed ? "#2a2a2a" : "#1e1e1e"
-                    radius: 12
-                    
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 20
-                        spacing: 10
-
-                        // 图标/标题区域
-                        ColumnLayout {
-                            spacing: 2
-                            Text { text: "Network"; color: "white"; font.bold: true; font.pixelSize: 16 }
-                            Text { text: "Total Traffic"; color: "#666"; font.pixelSize: 12 }
-                        }
-
-                        Item { Layout.fillWidth: true } // 弹簧
-
-                        // 下载速度
-                        ColumnLayout {
-                            spacing: 2
-                            Layout.alignment: Qt.AlignRight
-                            Text { 
-                                text: "⬇ " + backend.netRxSpeed
-                                color: "#00E676" // 绿色
-                                font.family: "Monospace"
-                                font.bold: true
-                                font.pixelSize: 15
-                                Layout.alignment: Qt.AlignRight
-                            }
-                            Text { text: "Download"; color: "#666"; font.pixelSize: 10; Layout.alignment: Qt.AlignRight }
-                        }
-                        
-                        // 分割线
-                        Rectangle { width: 1; height: 30; color: "#333" }
-
-                        // 上传速度
-                        ColumnLayout {
-                            spacing: 2
-                            Layout.alignment: Qt.AlignRight
-                            Text { 
-                                text: "⬆ " + backend.netTxSpeed
-                                color: "#FF9800" // 橙色
-                                font.family: "Monospace"
-                                font.bold: true
-                                font.pixelSize: 15
-                                Layout.alignment: Qt.AlignRight
-                                Layout.preferredWidth: 112
-                                horizontalAlignment: Text.AlignRight
-                            }
-                            Text { text: "Upload"; color: "#666"; font.pixelSize: 10; Layout.alignment: Qt.AlignRight }
-                        }
-                    }
-                    TapHandler {
-                        id: netTap
-                        enabled: !netPopup.visible
-                        onTapped: netPopup.open()
-                    }
-                }
-
-                // --- Row 3: 历史数据图表 ---
-                Rectangle {
-                    Layout.fillWidth: true
-                    height: 500
-                    color: "#1e1e1e"
-                    radius: 12
-                    
-                    ColumnLayout {
-                        anchors.fill: parent
-                        anchors.margins: 15 
-                        spacing: 5 // 减小间距，因为图表内部有 padding
-
-                        Text {
-                            text: "System History"
-                            color: "white"
-                            font.pixelSize: 16
-                            font.bold: true
-                            Layout.alignment: Qt.AlignVCenter
-                            Layout.bottomMargin: 5
-                        }
-
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            Layout.fillHeight: true
-                            spacing: 10
-
-                            LineChart {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                
-                                chartTitle: "CPU Usage"
-                                
-                                datasets: [
-                                    { 
-                                        label: "Total", 
-                                        values: backend.cpuHistory, 
-                                        color: "#FF5252" 
-                                    }
-                                ]
-                                fixedMax: 100
-                                suffix: "%"
-                            }
-
-                            Rectangle { 
-                                Layout.fillWidth: true; height: 3; color: "#333333" 
-                            }
-
-                            LineChart {
-                                Layout.fillWidth: true
-                                Layout.fillHeight: true
-                                
-                                chartTitle: "Memory Usage" // 【传入标题】
-                                
-                                datasets: [
-                                    { 
-                                        label: "RAM", 
-                                        values: backend.memHistory, 
-                                        color: "#2196F3" 
-                                    }
-                                ]
-                                fixedMax: 100
-                                suffix: "%"
-                            }
-
-                            Rectangle { 
-                                Layout.fillWidth: true; height: 3; color: "#333333" 
-                            }
-
-                            // 3. Network
-                            LineChart {
-                                Layout.fillWidth: true; Layout.fillHeight: true
-                                chartTitle: "Network I/O"
-                                
-                                // 双曲线
-                                datasets: [
-                                    { label: "Down", values: backend.netRxHistory, color: "#00E676" },
-                                    { label: "Up",   values: backend.netTxHistory, color: "#FF9800" }
-                                ]
-                                
-                                // 开启自动缩放
-                                fixedMax: -1 
-                                // 历史记录统一用 KB/s，避免单位跳变导致图表乱跳
-                                // (虽然主页卡片显示 MB/s，但折线图保持统一单位更稳定)
-                                suffix: " KB/s" 
-                            }
-                        }
-                    }
-                }
-                
-                // Item { height: 5 }
-
-                ColumnLayout {
-                    Layout.alignment: Qt.AlignHCenter
-                    Layout.preferredWidth: implicitWidth
-                    
-                    // 使用 RowLayout 让图标和文字并排
-                    RowLayout {
-                        Layout.alignment: Qt.AlignHCenter
-                        spacing: 12
-                        
-                        IconImage {
-                            source: "qrc:/MyDesktop/Backend/assets/logo.svg"
-                            
-                            color: "white" 
-                            
-                            sourceSize.width: 32
-                            sourceSize.height: 32
-                            
-                            opacity: 0.85
-                        }
-                        
-                        ColumnLayout {
-                            spacing: 0
-                            
-                            Text {
-                                text: appName
-                                color: "#eeeeee" 
-                                font.pixelSize: 15
-                                font.bold: true
-                                font.letterSpacing: 1.5
-                                Layout.alignment: Qt.AlignLeft 
-                            }
-                            
-                            Text {
-                                text: "Build: " + appBuildHash
-                                color: "#aaaaaa"
-                                font.family: "Monospace"
-                                font.pixelSize: 10
-                                Layout.alignment: Qt.AlignLeft
-                            }
-                        }
-                    }
-                }
-
-                // 底部安全距离
-                // Item { height: 20 }
-            }
-        }
-    }
-
     Component {
         id: settingsPage
         
         // 引用外部文件
         SettingsPage {
             // 1. 传入后端实例 (Window里定义的 backend id)
-            sysMon: backend
+            sysMon: shell.backend
+            onBoardsRequested: shell.configureBoards()
             
             // 2. 响应返回信号
             onRequestBack: {

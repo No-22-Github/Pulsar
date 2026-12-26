@@ -5,7 +5,7 @@
 #include <QColor>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QSettings>
+#include <QVariantMap>
 #include <QSocketNotifier>
 #include <QTimer>
 
@@ -400,6 +400,26 @@ struct TerminalBackend::ScreenState
 {
     QVector<TerminalRow> rows;
     QVector<TerminalRow> scrollback;
+    // Immutable history is formatted once, on demand. Keep a cached prefix
+    // so a burst that exceeds the history limit needn't format discarded rows.
+    QStringList historyHtml;
+
+    void appendHistory(const TerminalRow &row, int limit)
+    {
+        scrollback.append(row);
+        if (scrollback.size() > limit) {
+            scrollback.removeFirst();
+            if (!historyHtml.isEmpty())
+                historyHtml.removeFirst();
+        }
+    }
+
+    void clearHistory()
+    {
+        scrollback.clear();
+        historyHtml.clear();
+    }
+
     int cursorRow = 0;
     int cursorColumn = 0;
     int savedCursorRow = 0;
@@ -415,28 +435,22 @@ struct TerminalBackend::TerminalStyleState
     TerminalStyle currentStyle = defaultStyle();
 };
 
-TerminalBackend::TerminalBackend(QObject *parent)
+TerminalBackend::TerminalBackend(QObject *parent, int number)
     : QObject(parent)
+    , m_sessionNumber(number)
     , m_mainScreen(new ScreenState)
     , m_altScreen(new ScreenState)
     , m_styleState(new TerminalStyleState)
     , m_lineModel(new TerminalLineModel(this))
     , m_pollTimer(new QTimer(this))
+    , m_renderTimer(new QTimer(this))
 {
-    QSettings settings;
-    m_fontPixelSize = std::clamp(settings.value(QStringLiteral("terminal/fontPixelSize"),
-                                                kDefaultFontPixelSize).toInt(),
-                                 kMinFontPixelSize, kMaxFontPixelSize);
+    m_colorScheme = kColorSchemes[0].name;
+    m_fontPixelSize = kDefaultFontPixelSize;
 
-    m_colorScheme = settings.value(QStringLiteral("terminal/colorScheme"),
-                                   kColorSchemes[0].name).toString();
-    for (const auto &scheme : kColorSchemes) {
-        if (scheme.name == m_colorScheme) {
-            activeScheme = &scheme;
-            break;
-        }
-    }
-
+    m_renderTimer->setSingleShot(true);
+    m_renderTimer->setInterval(12);
+    connect(m_renderTimer, &QTimer::timeout, this, &TerminalBackend::rebuildLinesCache);
     m_pollTimer->setInterval(500);
     connect(m_pollTimer, &QTimer::timeout, this, &TerminalBackend::pollChildStatus);
 
@@ -450,6 +464,20 @@ TerminalBackend::~TerminalBackend()
     delete m_mainScreen;
     delete m_altScreen;
     delete m_styleState;
+}
+
+void TerminalBackend::setForeground(bool active)
+{
+    if (m_foreground == active)
+        return;
+    if (!active) {
+        m_foreground = false;
+        m_renderTimer->stop();
+        return;
+    }
+
+    m_foreground = true;
+    rebuildLinesCache();
 }
 
 QObject *TerminalBackend::lineModel() const
@@ -512,6 +540,30 @@ int TerminalBackend::maxFontPixelSize() const
     return kMaxFontPixelSize;
 }
 
+void TerminalBackend::setKeyPreviews(bool enabled)
+{
+    if (m_keyPreviews == enabled)
+        return;
+    m_keyPreviews = enabled;
+    emit keyPreviewsChanged();
+}
+
+void TerminalBackend::setCompactKeyboard(bool enabled)
+{
+    if (m_compactKeyboard == enabled)
+        return;
+    m_compactKeyboard = enabled;
+    emit compactKeyboardChanged();
+}
+
+void TerminalBackend::setFastRepeat(bool enabled)
+{
+    if (m_fastRepeat == enabled)
+        return;
+    m_fastRepeat = enabled;
+    emit fastRepeatChanged();
+}
+
 void TerminalBackend::setFontPixelSize(int fontPixelSize)
 {
     const int clampedFontSize = std::clamp(fontPixelSize, kMinFontPixelSize, kMaxFontPixelSize);
@@ -520,8 +572,6 @@ void TerminalBackend::setFontPixelSize(int fontPixelSize)
     }
 
     m_fontPixelSize = clampedFontSize;
-    QSettings settings;
-    settings.setValue(QStringLiteral("terminal/fontPixelSize"), m_fontPixelSize);
     emit fontPixelSizeChanged();
 }
 
@@ -530,7 +580,16 @@ QString TerminalBackend::colorScheme() const
     return m_colorScheme;
 }
 
-QStringList TerminalBackend::colorSchemeList() const
+void TerminalBackend::applyPreferences(const QVariantMap &prefs)
+{
+    setKeyPreviews(prefs["key_previews"].toBool());
+    setCompactKeyboard(prefs["compact_keyboard"].toBool());
+    setFastRepeat(prefs["fast_repeat"].toBool());
+    setFontPixelSize(prefs["terminal_font_size"].toInt());
+    setColorScheme(prefs["terminal_scheme"].toString());
+}
+
+QStringList TerminalBackend::schemeNames()
 {
     QStringList list;
     for (const auto &scheme : kColorSchemes) {
@@ -549,8 +608,7 @@ void TerminalBackend::setColorScheme(const QString &name)
         if (scheme.name == name) {
             activeScheme = &scheme;
             m_colorScheme = name;
-            QSettings settings;
-            settings.setValue(QStringLiteral("terminal/colorScheme"), name);
+            m_mainScreen->historyHtml.clear();
             markScreenDirty();
             emit colorSchemeChanged();
             return;
@@ -558,7 +616,7 @@ void TerminalBackend::setColorScheme(const QString &name)
     }
 }
 
-QStringList TerminalBackend::colorSchemeColors(const QString &name) const
+QStringList TerminalBackend::paletteFor(const QString &name)
 {
     for (const auto &scheme : kColorSchemes) {
         if (scheme.name == name) {
@@ -681,7 +739,7 @@ void TerminalBackend::sendKey(int key, int modifiers)
 void TerminalBackend::resizeTerminal(int columns, int rows)
 {
     columns = std::max(20, columns);
-    rows = std::max(8, rows);
+    rows = std::max(3, rows);
 
     if (m_columns == columns && m_rows == rows) {
         return;
@@ -693,10 +751,7 @@ void TerminalBackend::resizeTerminal(int columns, int rows)
                 return;
             }
 
-            screen->scrollback.append(row);
-            if (screen->scrollback.size() > m_maxScrollback) {
-                screen->scrollback.removeFirst();
-            }
+            screen->appendHistory(row, m_maxScrollback);
         };
 
         const int oldRows = screen->rows.size();
@@ -716,8 +771,17 @@ void TerminalBackend::resizeTerminal(int columns, int rows)
                 screen->rows.append(blankRow(columns));
             }
         } else if (oldRows > rows) {
+            // When opening the keyboard keep the prompt visible. Trim spare
+            // lines below the cursor before moving content into history.
             while (screen->rows.size() > rows) {
-                appendScrollbackRow(screen->rows.takeFirst());
+                const auto &last = screen->rows.constLast();
+                if (screen->cursorRow < rows && std::none_of(last.cbegin(), last.cend(), isDisplayCell)) {
+                    screen->rows.removeLast();
+                } else {
+                    appendScrollbackRow(screen->rows.takeFirst());
+                    --screen->cursorRow;
+                    screen->savedCursorRow = std::max(0, screen->savedCursorRow - 1);
+                }
             }
         }
 
@@ -732,7 +796,8 @@ void TerminalBackend::resizeTerminal(int columns, int rows)
         screen->savedCursorRow = std::clamp(screen->savedCursorRow, 0, rows - 1);
         screen->savedCursorColumn = std::clamp(screen->savedCursorColumn, 0, columns - 1);
         screen->scrollTop = std::clamp(screen->scrollTop, 0, rows - 1);
-        screen->scrollBottom = std::clamp(screen->scrollBottom, screen->scrollTop, rows - 1);
+        screen->scrollBottom = screen->scrollBottom == oldRows - 1
+            ? rows - 1 : std::clamp(screen->scrollBottom, screen->scrollTop, rows - 1);
         screen->pendingWrap = false;
     };
 
@@ -770,8 +835,8 @@ void TerminalBackend::clearTerminal()
 
 void TerminalBackend::clearScrollback()
 {
-    m_mainScreen->scrollback.clear();
-    m_altScreen->scrollback.clear();
+    m_mainScreen->clearHistory();
+    m_altScreen->clearHistory();
     markScreenDirty();
 }
 
@@ -826,7 +891,9 @@ void TerminalBackend::handleReadyRead()
     QByteArray bytes;
     char buffer[4096];
 
-    while (true) {
+    // Yield to pointer events even when a process continuously writes output.
+    constexpr int readBudget = 8192;
+    while (bytes.size() < readBudget) {
         const ssize_t readCount = ::read(m_masterFd, buffer, sizeof(buffer));
         if (readCount > 0) {
             bytes.append(buffer, static_cast<int>(readCount));
@@ -850,10 +917,13 @@ void TerminalBackend::handleReadyRead()
 
     if (!bytes.isEmpty()) {
         processBytes(bytes);
-        markScreenDirty();
+        m_linesDirty = true;
+        if (m_foreground && !m_renderTimer->isActive())
+            m_renderTimer->start();
     }
 
-    pollChildStatus();
+    if (bytes.size() < readBudget)
+        pollChildStatus();
 }
 
 void TerminalBackend::pollChildStatus()
@@ -918,12 +988,15 @@ void TerminalBackend::startSession()
     m_masterFd = masterFd;
     m_childPid = childPid;
 
+    // A later tab's shell must not inherit this tab's PTY master across exec.
+    fcntl(m_masterFd, F_SETFD, FD_CLOEXEC);
     const int flags = fcntl(m_masterFd, F_GETFL);
     if (flags >= 0) {
         fcntl(m_masterFd, F_SETFL, flags | O_NONBLOCK);
     }
 
     if (m_notifier) {
+        m_notifier->setEnabled(false);
         m_notifier->deleteLater();
     }
 
@@ -948,6 +1021,7 @@ void TerminalBackend::stopSession(bool restart)
     m_pollTimer->stop();
 
     if (m_notifier) {
+        m_notifier->setEnabled(false);
         m_notifier->deleteLater();
         m_notifier = nullptr;
     }
@@ -995,6 +1069,7 @@ void TerminalBackend::stopSession(bool restart)
 void TerminalBackend::updateStateAfterChildExit(int exitStatus)
 {
     if (m_notifier) {
+        m_notifier->setEnabled(false);
         m_notifier->deleteLater();
         m_notifier = nullptr;
     }
@@ -1026,7 +1101,9 @@ void TerminalBackend::processBytes(const QByteArray &data)
     for (const unsigned char byte : data) {
         switch (m_parserState) {
         case ParserState::Normal:
-            if (m_expectedUtf8Bytes > 0 || byte >= 0x80) {
+            if (m_expectedUtf8Bytes > 0 && (byte & 0xc0) != 0x80)
+                flushPendingUtf8();
+            if (byte >= 0x80) {
                 handleUtf8Byte(byte);
                 break;
             }
@@ -1147,8 +1224,7 @@ void TerminalBackend::processBytes(const QByteArray &data)
             break;
         }
     }
-
-    flushPendingUtf8();
+    // A PTY read may end in the middle of a UTF-8 character.
 }
 
 void TerminalBackend::writeBytes(const QByteArray &bytes)
@@ -1174,7 +1250,7 @@ void TerminalBackend::writeBytes(const QByteArray &bytes)
 
 void TerminalBackend::rebuildLinesCache()
 {
-    if (!m_linesDirty) {
+    if (!m_foreground || !m_linesDirty) {
         return;
     }
 
@@ -1182,8 +1258,8 @@ void TerminalBackend::rebuildLinesCache()
     QStringList renderedLines;
     renderedLines.reserve(screen->scrollback.size() + screen->rows.size());
 
-    auto appendRows = [this, screen, &renderedLines](const QVector<TerminalRow> &rows, bool includeCursor) {
-        for (int rowIndex = 0; rowIndex < rows.size(); ++rowIndex) {
+    auto appendRows = [this, screen, &renderedLines](const QVector<TerminalRow> &rows, bool includeCursor, int startRow) {
+        for (int rowIndex = startRow; rowIndex < rows.size(); ++rowIndex) {
             const TerminalRow &row = rows[rowIndex];
             const bool isCursorRow = includeCursor && screen->cursorVisible && rowIndex == screen->cursorRow;
             int lastUsedColumn = -1;
@@ -1230,9 +1306,13 @@ void TerminalBackend::rebuildLinesCache()
     };
 
     if (!m_useAlternateScreen) {
-        appendRows(screen->scrollback, false);
+        renderedLines.append(screen->historyHtml);
+        const int cached = renderedLines.size();
+        appendRows(screen->scrollback, false, cached);
+        for (int i = cached; i < renderedLines.size(); ++i)
+            screen->historyHtml.append(renderedLines.at(i));
     }
-    appendRows(screen->rows, true);
+    appendRows(screen->rows, true, 0);
 
     m_lineModel->replaceLines(renderedLines);
     m_cursorRow = (m_useAlternateScreen ? 0 : screen->scrollback.size()) + screen->cursorRow;
@@ -1252,7 +1332,7 @@ void TerminalBackend::clearActiveScreen(bool clearScrollback)
     }
 
     if (clearScrollback) {
-        screen->scrollback.clear();
+        screen->clearHistory();
     }
 
     screen->cursorRow = 0;
@@ -1359,10 +1439,7 @@ void TerminalBackend::lineFeed()
 
     if (!m_useAlternateScreen) {
         if (screen->cursorRow >= m_rows - 1) {
-            screen->scrollback.append(screen->rows.takeFirst());
-            if (screen->scrollback.size() > m_maxScrollback) {
-                screen->scrollback.removeFirst();
-            }
+            screen->appendHistory(screen->rows.takeFirst(), m_maxScrollback);
             screen->rows.append(blankRow(m_columns));
             screen->cursorRow = m_rows - 1;
         } else {
@@ -1392,6 +1469,7 @@ void TerminalBackend::reverseIndex()
             --screen->cursorRow;
         } else {
             screen->scrollback.prepend(blankRow(m_columns));
+            screen->historyHtml.clear();
             if (screen->scrollback.size() > m_maxScrollback) {
                 screen->scrollback.removeLast();
             }
@@ -1457,7 +1535,7 @@ void TerminalBackend::resetScreenState()
 {
     auto resetScreen = [this](ScreenState *screen) {
         screen->rows.clear();
-        screen->scrollback.clear();
+        screen->clearHistory();
         for (int row = 0; row < m_rows; ++row) {
             screen->rows.append(blankRow(m_columns));
         }
@@ -1660,10 +1738,7 @@ void TerminalBackend::handleCsiSequence(const QByteArray &sequence)
             if (!screen->rows.isEmpty() && screen->scrollTop <= screen->scrollBottom) {
                 const bool fullScreenRegion = screen->scrollTop == 0 && screen->scrollBottom == m_rows - 1;
                 if (!m_useAlternateScreen && fullScreenRegion) {
-                    screen->scrollback.append(screen->rows.takeFirst());
-                    if (screen->scrollback.size() > m_maxScrollback) {
-                        screen->scrollback.removeFirst();
-                    }
+                    screen->appendHistory(screen->rows.takeFirst(), m_maxScrollback);
                     screen->rows.append(blankRow(m_columns));
                 } else {
                     screen->rows.removeAt(screen->scrollTop);
@@ -1876,14 +1951,10 @@ QString TerminalBackend::resolveShellPath() const
 QString TerminalBackend::selectionText(int startRow, int startCol, int endRow, int endCol) const
 {
     ScreenState *screen = m_useAlternateScreen ? m_altScreen : m_mainScreen;
-    QVector<TerminalRow> allRows = screen->scrollback;
-    allRows += screen->rows;
-
-    if (allRows.isEmpty()) {
+    const int history = m_useAlternateScreen ? 0 : static_cast<int>(screen->scrollback.size());
+    const int maxRow = history + static_cast<int>(screen->rows.size()) - 1;
+    if (maxRow < 0)
         return {};
-    }
-
-    const int maxRow = static_cast<int>(allRows.size()) - 1;
     startRow = std::clamp(startRow, 0, maxRow);
     endRow = std::clamp(endRow, 0, maxRow);
 
@@ -1894,7 +1965,8 @@ QString TerminalBackend::selectionText(int startRow, int startCol, int endRow, i
 
     QStringList copiedLines;
     for (int rowIndex = startRow; rowIndex <= endRow; ++rowIndex) {
-        const TerminalRow &row = allRows[rowIndex];
+        const TerminalRow &row = rowIndex < history ? screen->scrollback.at(rowIndex)
+                                                    : screen->rows.at(rowIndex - history);
         const int rowSize = static_cast<int>(row.size());
         int from = rowIndex == startRow ? std::max(0, startCol) : 0;
         int to = rowIndex == endRow ? std::min(endCol, rowSize) : rowSize;

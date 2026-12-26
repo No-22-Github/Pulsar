@@ -101,7 +101,7 @@ Page {
 
                 // App Name
                 Text {
-                    text: "Orbital"
+                    text: appName
                     color: "white"
                     font.bold: true
                     font.pixelSize: 32
@@ -144,7 +144,7 @@ Page {
 
                 // --- 1. Orbital Version ---
                 InfoRow {
-                    label: "Orbital Version"
+                    label: "Pulsar Version"
                     // 直接调用全局变量 appBuildHash
                     value: (typeof appBuildHash !== "undefined") ? appBuildHash : "Unknown"
                     icon: "qrc:/MyDesktop/Backend/assets/info.svg" 

@@ -1,6 +1,7 @@
 #include "PluginManager.h"
 
 #include <QDebug>
+#include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -9,6 +10,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QSet>
+#include <algorithm>
 
 namespace {
 
@@ -23,6 +25,31 @@ bool isValidId(const QString &id)
 PluginManager::PluginManager(QObject *parent)
     : QObject(parent)
 {
+}
+
+PluginManager *PluginManager::shared()
+{
+    static auto manager = [] {
+        auto m = new PluginManager(qApp);
+        m->addRoot(QUrl("qrc:/MyDesktop/Backend/plugins/"));
+        const auto dir = qEnvironmentVariable("ORBITAL_PLUGIN_DIR");
+        if (!dir.isEmpty())
+            m->addRoot(QUrl::fromLocalFile(QDir(dir).absolutePath()));
+        m->scan();
+        return m;
+    }();
+    return manager;
+}
+
+QVariantMap PluginManager::cards() const
+{
+    QVariantMap result;
+    for (const auto &p : m_plugins) {
+        if (p.available && !p.cardUrl.isEmpty())
+            result["plugin:" + p.id] = QVariantMap{{"title", p.name}, {"path", p.defaultPath},
+                {"unit", p.defaultUnit}, {"url", p.cardUrl}, {"detail", p.detailUrl}};
+    }
+    return result;
 }
 
 void PluginManager::addRoot(const QUrl &root)
@@ -47,7 +74,7 @@ QVariantList PluginManager::pluginsVariant() const
     QVariantList out;
     out.reserve(m_plugins.size());
     for (const PluginInfo &p : m_plugins) {
-        if (p.available) {
+        if (p.available && (!p.pageUrl.isEmpty() || !p.serviceUrl.isEmpty())) {
             out.append(p.toVariantMap());
         }
     }
@@ -71,6 +98,11 @@ void PluginManager::scanRoot(const QUrl &root)
             continue;
         }
 
+        if (std::any_of(m_plugins.cbegin(), m_plugins.cend(),
+                        [&](const PluginInfo &p) { return info.id == p.id; })) {
+            qWarning() << "Duplicate plugin" << info.id;
+            continue;
+        }
         info.pluginDir = pluginDir;
         m_plugins.append(info);
         qDebug().noquote() << "PluginManager: loaded" << info.id
@@ -103,7 +135,20 @@ bool PluginManager::parseManifest(const QUrl &pluginDirUrl, PluginInfo &out) con
     out.description = obj.value(QStringLiteral("description")).toString();
 
     const QString pageRel = obj.value(QStringLiteral("page")).toString();
-    if (out.id.isEmpty() || out.name.isEmpty() || out.version.isEmpty() || pageRel.isEmpty()) {
+    const auto card = obj.value("card").toString();
+    const auto detail = obj.value("detail").toString();
+    const auto valid = [&](const QString &file) {
+        return file.contains(QRegularExpression(R"(^[A-Za-z][A-Za-z0-9_]*\.qml$)")) &&
+               QFileInfo(dirPath + "/" + file).isFile();
+    };
+    if (!card.isEmpty()) {
+        if (!valid(card) || (!detail.isEmpty() && !valid(detail))) return false;
+        out.cardUrl = joinUrl(pluginDirUrl, card);
+        if (!detail.isEmpty()) out.detailUrl = joinUrl(pluginDirUrl, detail);
+        out.defaultPath = obj.value("path").toString("cpu");
+        out.defaultUnit = obj.value("unit").toString();
+    }
+    if (out.id.isEmpty() || out.name.isEmpty() || out.version.isEmpty() || (pageRel.isEmpty() && card.isEmpty())) {
         qWarning() << "PluginManager: manifest missing required fields:" << manifestPath;
         return false;
     }
@@ -113,7 +158,7 @@ bool PluginManager::parseManifest(const QUrl &pluginDirUrl, PluginInfo &out) con
         return false;
     }
 
-    out.pageUrl = joinUrl(pluginDirUrl, pageRel);
+    if (!pageRel.isEmpty()) out.pageUrl = joinUrl(pluginDirUrl, pageRel);
 
     const QString rowRel = obj.value(QStringLiteral("row")).toString();
     if (!rowRel.isEmpty()) {

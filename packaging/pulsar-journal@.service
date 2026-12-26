@@ -1,0 +1,23 @@
+[Unit]
+Description=Pulsar read-only journal tail for %i.service
+
+[Service]
+DynamicUser=yes
+User=pulsar-log
+Group=pulsar
+SupplementaryGroups=systemd-journal
+RuntimeDirectory=pulsar-log-%i.service
+RuntimeDirectoryMode=0750
+UMask=0027
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/pulsar-journal.py %i.service
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
