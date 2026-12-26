@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pulsar
+Comment=Touch dashboard and local terminal
+Exec=pulsar
+Icon=pulsar
+Terminal=false
+Categories=System;Monitor;

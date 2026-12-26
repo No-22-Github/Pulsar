@@ -1,0 +1,68 @@
+[display]
+# 0, 90, 180, 270 clockwise. Scale is relative to the OS logical DPI.
+rotation = 0
+scale = 1.0
+fullscreen = false
+# Linux standalone only. auto, linuxfb, eglfs, wayland, xcb
+backend = "auto"
+framebuffer = "/dev/fb0"
+touch = ""
+
+[[source]]
+name = "device"
+url = "builtin://system"
+interval = 3
+
+[[block]]
+id = "cpu"
+source = "device"
+title = "CPU"
+path = "cpu"
+type = "ring"
+unit = "%"
+span_col = 1
+
+[[block]]
+id = "ram"
+source = "device"
+title = "MEM"
+path = "memory"
+type = "ring"
+unit = "%"
+span_col = 1
+
+[[block]]
+id = "disk"
+source = "device"
+title = "DISK (/)"
+path = "disk"
+type = "ring"
+unit = "%"
+span_col = 1
+
+[[block]]
+id = "bat"
+source = "device"
+title = "BATTERY"
+path = "battery"
+type = "ring"
+unit = "%"
+span_col = 1
+
+[[block]]
+id = "network"
+source = "device"
+title = "Network"
+path = "rx"
+type = "network"
+unit = "KiB/s"
+span_col = 2
+
+[[block]]
+id = "history"
+source = "device"
+title = "System History"
+path = "cpu"
+type = "history"
+unit = "%"
+span_col = 2

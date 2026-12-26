@@ -2,7 +2,6 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.impl
 import QtQuick.Layouts
-import MyDesktop.Backend 1.0
 
 Page {
     id: terminalPage
@@ -10,7 +9,7 @@ Page {
 
     required property var terminalBackend
 
-    property bool keyboardVisible: true
+    property bool keyboardVisible: Qt.platform.os !== "osx"
     property string toastMessage: ""
 
     function showToast(message) {

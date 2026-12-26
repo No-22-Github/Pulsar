@@ -1,0 +1,23 @@
+[Unit]
+Description=Pulsar standalone dashboard
+After=systemd-user-sessions.service
+Conflicts=getty@tty1.service
+
+[Service]
+User=pulsar
+SupplementaryGroups=video input
+StateDirectory=pulsar
+WorkingDirectory=/var/lib/pulsar
+Environment=HOME=/var/lib/pulsar
+Environment=XDG_RUNTIME_DIR=/run/pulsar
+RuntimeDirectory=pulsar
+TTYPath=/dev/tty1
+StandardInput=tty
+TTYReset=yes
+ExecStart=/usr/local/bin/pulsar --standalone --no-terminal --config /var/lib/pulsar/board.toml
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

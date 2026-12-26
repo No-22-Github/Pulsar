@@ -9,7 +9,7 @@ Item {
     focus: true
     activeFocusOnTab: true
 
-    property string fontFamily: "Noto Sans Mono"
+    property string fontFamily: Qt.platform.os === "osx" ? "Menlo" : "monospace"
     property int fontPixelSize: terminalBackend ? terminalBackend.fontPixelSize : 15
     property int leftPadding: 10
     property bool selectionMode: false

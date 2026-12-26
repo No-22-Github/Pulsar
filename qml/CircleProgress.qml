@@ -8,12 +8,45 @@ Item {
     property string subText: ""
     property color primaryColor: "#00E5FF"
     property color bgColor: "#333333"
+    property color textColor: "white"
     property int strokeWidth: 8
 
+    // Qt Quick's software renderer does not draw the multisampled Shape.
+    // Preserve the same measurements on framebuffer and software Wayland.
+    readonly property bool raster: GraphicsInfo.api === GraphicsInfo.Software
+    Canvas {
+        id: ring
+        visible: root.raster
+        anchors.fill: parent
+        onVisibleChanged: if (visible) requestPaint()
+        Connections {
+            target: root
+            function onValueChanged() { if (ring.visible) ring.requestPaint() }
+            function onPrimaryColorChanged() { if (ring.visible) ring.requestPaint() }
+        }
+        onPaint: {
+            const c = getContext("2d")
+            c.reset()
+            c.lineWidth = root.strokeWidth
+            c.lineCap = "round"
+            const r = (width - root.strokeWidth) / 2
+            c.beginPath()
+            c.arc(width / 2, height / 2, r, 0, Math.PI * 2)
+            c.strokeStyle = root.bgColor
+            c.stroke()
+            if (root.value > 0) {
+                c.beginPath()
+                c.arc(width / 2, height / 2, r, -Math.PI / 2, 2 * Math.PI * root.value - Math.PI / 2)
+                c.strokeStyle = root.primaryColor
+                c.stroke()
+            }
+        }
+    }
     Shape {
+        visible: !root.raster
         id: shape
         anchors.fill: parent
-        layer.enabled: true
+        layer.enabled: !root.raster
         layer.samples: 4 // 抗锯齿
 
         // 1. 背景圆环
@@ -56,7 +89,7 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: root.centerText
-            color: "white"
+            color: root.textColor
             font.pixelSize: root.height * 0.2
             font.bold: true
         }

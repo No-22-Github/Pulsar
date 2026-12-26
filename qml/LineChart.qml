@@ -13,6 +13,7 @@ Item {
     property double _currentMaxY: 100 
 
     Behavior on _currentMaxY {
+        enabled: GraphicsInfo.api !== GraphicsInfo.Software
         NumberAnimation { 
             duration: 300 
             easing.type: Easing.OutCubic 
