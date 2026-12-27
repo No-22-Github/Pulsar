@@ -16,10 +16,13 @@
 
 #include <fcntl.h>
 #include <linux/input.h>
+#include <sys/ioctl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -125,6 +128,7 @@ DisplayBackend::DisplayBackend(QObject *parent)
 
 DisplayBackend::~DisplayBackend()
 {
+    disarmTouchWake();
     for (int fd : m_powerInputFds) {
         if (fd >= 0) {
             close(fd);
@@ -479,13 +483,93 @@ void DisplayBackend::initVolumeKeyMonitor()
     }
 }
 
+// Query all type-B slots, including contacts already down when we opened
+// evdev and contacts whose events were dropped during a slow modeset.
+static bool fingersDown(int fd)
+{
+    int ids[33];
+    std::fill_n(ids, 33, -1);
+    ids[0] = ABS_MT_TRACKING_ID;
+    if (ioctl(fd, EVIOCGMTSLOTS(sizeof(ids)), ids) < 0)
+        return false;
+    for (int i = 1; i < 33; ++i) {
+        if (ids[i] >= 0)
+            return true;
+    }
+    return false;
+}
+
+// EGLFS can queue input for a hidden window and deliver it once visible.
+// Take the touchscreen exclusively until the whole wake gesture is over.
+void DisplayBackend::armTouchWake()
+{
+    const auto path = qgetenv("PULSAR_DPMS_TOUCH_PATH");
+    if (path.isEmpty() || m_touchWake)
+        return;
+
+    const int fd = open(path.constData(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) {
+        qWarning() << "Cannot arm touch wake on" << path << strerror(errno);
+        return;
+    }
+    if (fingersDown(fd)) {
+        // Let Qt see the release of a gesture that began before blanking.
+        close(fd);
+        QTimer::singleShot(80, this, [this] {
+            if (m_dpmsOff)
+                armTouchWake();
+        });
+        return;
+    }
+    if (ioctl(fd, EVIOCGRAB, 1) < 0) {
+        qWarning() << "Cannot grab wake touchscreen" << path << strerror(errno);
+        close(fd);
+        return;
+    }
+    m_touchWake = new QSocketNotifier(fd, QSocketNotifier::Read, this);
+    connect(m_touchWake, &QSocketNotifier::activated, this, [this, fd]() {
+        input_event ev;
+        ssize_t n;
+        bool contact = false;
+        while ((n = read(fd, &ev, sizeof(ev))) == sizeof(ev)) {
+            if (ev.type == EV_ABS && ev.code == ABS_MT_TRACKING_ID && ev.value >= 0)
+                contact = true;
+        }
+        if (n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR)) {
+            disarmTouchWake();
+            return;
+        }
+        if (!m_isScreenOn && contact)
+            wakeScreen();
+        else if (m_isScreenOn && !fingersDown(fd))
+            disarmTouchWake();
+    });
+}
+
+void DisplayBackend::disarmTouchWake()
+{
+    if (!m_touchWake)
+        return;
+    m_touchWake->setEnabled(false);
+    close(m_touchWake->socket());
+    m_touchWake->deleteLater();
+    m_touchWake = nullptr;
+}
+
 void DisplayBackend::setWindowsVisible(bool visible)
 {
-    const auto windows = QGuiApplication::allWindows();
-    for (QWindow *win : windows) {
-        if (!win || win->isVisible() == visible)
-            continue;
-        win->setVisible(visible);
+    if (visible) {
+        for (const auto &win : std::exchange(m_hiddenWindows, {})) {
+            if (win)
+                win->setVisible(true);
+        }
+        return;
+    }
+    for (auto *win : QGuiApplication::topLevelWindows()) {
+        if (win->isVisible()) {
+            m_hiddenWindows.append(win);
+            win->setVisible(false);
+        }
     }
 }
 
@@ -510,13 +594,16 @@ void DisplayBackend::toggleScreen()
 
     if (m_isScreenOn) {
         qDebug() << "Screen ON (method:" << m_screenOffMethod << ")";
-        if (inhibit) {
+        // Restore the CRTC before EGLFS can queue another page flip.
+        if (m_dpmsOff && !setDpms(DRM_MODE_DPMS_ON)) {
+            m_isScreenOn = false;
+            return;
+        }
+        m_dpmsOff = false;
+        if (m_touchWake && !fingersDown(m_touchWake->socket()))
+            disarmTouchWake();
+        if (inhibit)
             Backend::writeTextFile(m_touchInhibitPath, "0");
-            setWindowsVisible(true);
-        }
-        if (useDpms) {
-            setDpms(DRM_MODE_DPMS_ON);
-        }
 
         if (haveBacklight && !Backend::writeTextFile(blPowerPath, "0")) {
             qDebug() << "Failed to write to" << blPowerPath;
@@ -531,6 +618,7 @@ void DisplayBackend::toggleScreen()
             qDebug() << "Failed to write to" << m_backlightPath + "/brightness";
         }
 
+        setWindowsVisible(true);
         QTimer::singleShot(50, this, []() {
             const auto windows = QGuiApplication::allWindows();
             for (QWindow *win : windows) {
@@ -539,18 +627,21 @@ void DisplayBackend::toggleScreen()
         });
     } else {
         qDebug() << "Screen OFF (method:" << m_screenOffMethod << ")";
-        // Keep the surface mapped for touch wake unless explicitly inhibited.
-        if (inhibit) {
+        if (inhibit)
             Backend::writeTextFile(m_touchInhibitPath, "1");
+        if (useDpms && !inhibit)
+            armTouchWake();
+        if (inhibit || useDpms)
             setWindowsVisible(false);
-        }
 
-        if (haveBacklight && !Backend::writeTextFile(blPowerPath, "1")) {
-            qDebug() << "Failed to write to" << blPowerPath;
-        }
-
-        if (useDpms) {
-            setDpms(DRM_MODE_DPMS_OFF);
+        // A successful DRM disable already blanks the backlight.
+        m_dpmsOff = useDpms && setDpms(DRM_MODE_DPMS_OFF);
+        if (!m_dpmsOff) {
+            disarmTouchWake();
+            if (!inhibit)
+                setWindowsVisible(true);
+            if (haveBacklight && !Backend::writeTextFile(blPowerPath, "1"))
+                qWarning() << "Failed to write to" << blPowerPath;
         }
     }
 
@@ -583,7 +674,7 @@ void DisplayBackend::readBrightness()
     }
 
     const int currentVal = Backend::readTextFile(m_backlightPath + "/brightness").toInt();
-    const int percent = static_cast<int>(static_cast<double>(currentVal) / m_maxBrightness * 100.0);
+    const int percent = qRound(100.0 * currentVal / m_maxBrightness);
     if (percent != m_brightnessPercent) {
         m_brightnessPercent = percent;
         emit brightnessChanged();
@@ -704,16 +795,18 @@ int DisplayBackend::findDrmMasterFd(const QString &drmDevPath)
     return -1;
 }
 
-void DisplayBackend::setDpms(int mode)
+bool DisplayBackend::setDpms(int mode)
 {
     const int fd = (m_drmMasterFd >= 0) ? m_drmMasterFd : m_drmFd;
     if (fd < 0 || m_drmConnectorId == 0 || m_drmDpmsPropId == 0) {
-        return;
+        return false;
     }
 
     const int ret = drmModeConnectorSetProperty(fd, m_drmConnectorId,
                                                  m_drmDpmsPropId, mode);
     if (ret < 0) {
         qDebug() << "Failed to set DPMS to" << mode << "errno:" << errno;
+        return false;
     }
+    return true;
 }

@@ -2,6 +2,7 @@
 
 #include "../DeviceHealth.h"
 #include <QList>
+#include <QPointer>
 #include <QObject>
 #include <QString>
 #include <QStringList>
@@ -11,6 +12,7 @@
 
 class QSocketNotifier;
 class QTimer;
+class QWindow;
 
 class DisplayBackend : public QObject
 {
@@ -68,7 +70,12 @@ private:
     void initDrmPanel();
     void tryOpenDrmDevice(const QString &drmDev);
     int findDrmMasterFd(const QString &drmDevPath);
-    void setDpms(int mode);
+    bool setDpms(int mode);
+    void armTouchWake();
+    void disarmTouchWake();
+    QSocketNotifier *m_touchWake = nullptr;
+    bool m_dpmsOff = false;
+    QList<QPointer<QWindow>> m_hiddenWindows;
 
     QString m_backlightPath;
     QString m_touchInhibitPath;

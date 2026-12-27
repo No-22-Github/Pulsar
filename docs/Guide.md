@@ -386,9 +386,13 @@ Environment=PULSAR_DOCKER_ALLOW=proxy,worker
 
 重启 pulsar-docker 服务后，手机详情中可对指定容器确认启动、停止和重启。该权限对可访问套接字的本地进程生效。移除配置并重启采集服务即可恢复只读。
 
-### Beryl 熄屏对照模式
+### Beryl 息屏与唤醒
 
-在部分 Beryl 上，短按电源键让面板进入 DCS 休眠后出现整机异常重启。可将 [OLED 纯黑模式配置](../packaging/beryl/oled-blackout.conf.example) 安装到 `/etc/systemd/system/pulsar.service.d/oled-blackout.conf`，重新加载 systemd 并重启 Pulsar。短按电源键时应用覆盖全屏黑色，保持面板扫描，跳过 bl_power 和 DPMS 操作。再次短按或触摸唤醒，后台服务保持运行。面板控制器和显示链路仍然通电，功耗需要单独测量。删除该覆盖文件并重新加载 systemd、重启 Pulsar 即可恢复原熄屏流程。
+Beryl 使用 EGLFS/KMS 时，Pulsar 可在短按电源键后隐藏窗口、停止渲染并通过 DRM DPMS 关闭显示链路。再次短按或触摸唤醒。后台采集和网络服务继续运行。已在带有补丁 0046 的 beryl 内核 #109 上测试。旧内核可能在停流后等待 vblank 超时。
+
+启用完整停流需要 Pulsar 持有 DRM master。安装 [DPMS 配置](../packaging/beryl/dpms.conf.example) 到 `/etc/systemd/system/pulsar.service.d/dpms.conf`，在 Pulsar 用户的 `~/.config/Pulsar/Display.ini` 的 `[display]` 节设置 `screenOffMethod=dpms`，移除纯黑模式覆盖文件，再执行 `systemctl daemon-reload` 和 `systemctl restart pulsar`。示例中的触摸路径指向 Beryl FT3519，息屏期间独占此触摸设备。首个触点只负责唤醒，直到全部手指抬起才把触摸交还给界面，避免误操作卡片。路径不可用或设备已被占用时可按实体电源键唤醒。
+
+删除 DPMS 覆盖文件并重新加载、重启服务可恢复默认的 `backlight`。该模式用 DCS 让面板休眠，DSI 继续送帧。另有 [OLED 纯黑模式](../packaging/beryl/oled-blackout.conf.example) 供诊断，设置 `PULSAR_OLED_BLACKOUT=1` 时保持面板和扫描运行。遇到实体键触发的延迟复位还应检查 beryl 内核模块 `mt6363_keys` 是否处理按键中断。
 
 ## 来源
 

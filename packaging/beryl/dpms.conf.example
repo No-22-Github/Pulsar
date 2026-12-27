@@ -1,0 +1,5 @@
+# Requires the DSC stop fix (beryl kernel patch 0046) and EGLFS DRM master.
+# Select screenOffMethod=dpms in the [display] section of Pulsar/Display.ini.
+[Service]
+Environment=PULSAR_ALLOW_DPMS=1
+Environment=PULSAR_DPMS_TOUCH_PATH=/dev/input/by-path/platform-11ed0000.i2c-event
