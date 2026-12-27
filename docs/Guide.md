@@ -222,6 +222,8 @@ sudo systemctl enable --now pulsar.service
 
 [红米专用覆盖配置](../packaging/beryl/beryl.conf) 和 [启动脚本](../packaging/beryl/run) 对应 /opt/pulsar 中的独立 Qt 库、字体和当前设备节点，不能原样套用到其他型号。红米上恢复原 TTY 时，在停止并禁用 pulsar 后执行 `systemctl enable --now getty@tty1 buffyboard beryl-osk-trigger`。
 
+使用 beryl #110 配套的 GPU 隔离配置时，须一起更新 `packaging/beryl/run` 和 `pvr.conf`。systemd 在 Pulsar 的挂载命名空间内绑定三个只读库目录，启动器选择 `/opt/beryl-gpu/` 下的 ICD。旧镜像仍可使用原路径。基础控制台镜像（`GPU=0`）不安装 PVR 覆盖配置。
+
 这台红米已有 PowerVR Vulkan、Zink、GBM 桥接库及 Android 库挂载服务。把 `packaging/beryl/run` 和 `kms.json` 放在 /opt/pulsar，另将 `pvr.conf` 放在 /etc/systemd/system/pulsar.service.d/ 后，重新加载 systemd 并重启服务。保留 `backend = "auto"`。GPU 配置让非 root 用户仅在服务运行时持有 /dev/pvr_sync，在 Qt 加载平台插件前预加载 GBM 和 DRM，并针对该设备关闭 Qt Quick 深度排序以避免丢失二维图层。回退时移走 pvr.conf，再执行 `systemctl daemon-reload && systemctl restart pulsar`。
 
 EGLFS 下预载相邻页，横滑期间复用页面纹理，停止后恢复实时绘制。可临时用 `PULSAR_NO_PAGE_CACHE=1` 关闭纹理缓存做对照。`PULSAR_FRAME_TRACE=1` 输出 Qt 帧间隔（微秒），`QSG_RENDER_TIMING=1` 输出同步、绘制及交换阶段耗时。测量结束应移除这些环境变量，避免持续写日志。Qt 提交时间不等于屏幕实际翻页时间，需结合 DRM 完成事件及实际画面核对。

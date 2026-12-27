@@ -12,7 +12,9 @@ if [[ ${PULSAR_PVR:-0} == 1 ]]; then
     export QT_QPA_PLATFORM=eglfs QT_QPA_EGLFS_INTEGRATION=eglfs_kms
     export QT_QPA_EGLFS_HIDECURSOR=1 QT_QPA_EGLFS_KMS_CONFIG=/opt/pulsar/kms.json
     export NODEVICE_SELECT=1 GALLIUM_DRIVER=zink ZINK_DEBUG=sync
-    export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/beryl_pvr_icd.aarch64.json
+    icd=/opt/beryl-gpu/beryl_pvr_icd.aarch64.json
+    [[ -r $icd ]] || icd=/usr/share/vulkan/icd.d/beryl_pvr_icd.aarch64.json
+    export VK_ICD_FILENAMES=$icd
     # Qt loads GBM locally. Make its symbols visible to the PRIME bridge.
     export LD_PRELOAD=/opt/hybris/lib/libberyl_kms_gbm.so:libgbm.so.1:libdrm.so.2
 fi
